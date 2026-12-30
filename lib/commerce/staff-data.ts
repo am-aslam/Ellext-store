@@ -7,10 +7,10 @@ function readConversations(): Conversation[] {
   const { conversations, orders } = buildMockInbox(Date.now());
   return conversations.map(({ id, customerId, unread, messages }) => {
     const customer = mockCustomers.find(item => item.id === customerId)!;
-    const { text, sentAt, direction } = messages[messages.length - 1];
+    const { text, sentAt, direction, attachment } = messages[messages.length - 1];
     return {
       id, customer, unread, messages,
-      lastMessage: { text, sentAt, direction },
+      lastMessage: { text, sentAt, direction, attachment },
       lastCustomerMessageAt: messages.filter(message => message.direction === 'in').pop()?.sentAt ?? null,
       orders: orders.filter(order => order.customerId === customerId).sort((a, b) => b.placedAt.localeCompare(a.placedAt)),
     };

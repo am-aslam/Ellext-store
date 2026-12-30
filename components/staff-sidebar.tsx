@@ -6,8 +6,12 @@ import { BrandLogo } from '@/components/brand-logo';
 import { financeRoutes, type FinanceRoute } from '@/components/mobile-finance-nav';
 import { fetchWithDataLoading } from '@/lib/data-fetch';
 
+export async function signOut() {
+  await fetchWithDataLoading('/api/auth/sign-out', { method: 'POST' });
+  window.location.assign('/sign-in');
+}
+
 export function StaffSidebar({ active }: { active: FinanceRoute }) {
-  const signOut = async () => { await fetchWithDataLoading('/api/auth/sign-out', { method: 'POST' }); window.location.assign('/sign-in'); };
   return <aside className="sidebar currency-sidebar">
     <Link href="/" className="brand currency-brand"><BrandLogo /></Link>
     <nav className="primary-nav" aria-label="Main navigation">

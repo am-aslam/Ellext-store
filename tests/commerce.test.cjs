@@ -162,3 +162,46 @@ test('signed-in staff get the inbox, and a failed list becomes an error state', 
   const failed = await loadInbox('layout.tsx', user, { listConversations: async () => { throw new Error('offline'); } }).component({ children: null });
   assert.equal(failed.props.conversations, null);
 });
+
+test('inbox tabs: New means unread, Closed means the reply window has closed', async () => {
+  const list = await staff.listConversations();
+  const ids = tab => list.filter(item => messaging.isInTab(item, tab, Date.now())).map(item => item.id);
+  assert.deepEqual(ids('All'), ['c1', 'c2', 'c3', 'c4']);
+  assert.deepEqual(ids('New'), ['c1', 'c3']);
+  assert.deepEqual(ids('Closed'), ['c3', 'c4']);
+});
+
+test('date separators follow the calendar day in India', () => {
+  const now = Date.parse('2026-12-30T19:00:00.000Z'); // 00:30 on 31 December in India
+  assert.equal(messaging.formatDay('2026-12-30T18:30:00.000Z', now), 'Today');
+  assert.equal(messaging.formatDay('2026-12-30T18:29:59.000Z', now), 'Yesterday');
+  assert.equal(messaging.formatDay('2026-12-29T10:00:00.000Z', now), '29 Dec');
+  assert.equal(messaging.formatDay('2025-12-31T10:00:00.000Z', now), '31 Dec 2025');
+});
+
+test('chat search matches text and file names, and treats symbols as plain text', () => {
+  const messages = [
+    { id: '1', text: 'Price is 10.50 (final)' },
+    { id: '2', text: '', attachment: { kind: 'file', name: 'Invoice.pdf', sizeKb: 1 } },
+    { id: '3', text: '', attachment: { kind: 'voice', seconds: 3 } },
+  ];
+  const found = query => messaging.searchMessages(messages, query).map(message => message.id);
+  assert.deepEqual(found(''), ['1', '2', '3']);
+  assert.deepEqual(found('PRICE'), ['1']);
+  assert.deepEqual(found('(final)'), ['1']);
+  assert.deepEqual(found('invoice'), ['2']);
+  assert.deepEqual(found('.*'), []);
+  assert.deepEqual(messaging.splitMatches('Ring and ring', 'ring'), ['', 'Ring', ' and ', 'ring', '']);
+});
+
+test('current order skips finished orders, and shared files skip voice notes', async () => {
+  const { orders, messages } = await staff.getConversation('c1');
+  assert.equal(messaging.findCurrentOrder(orders).number, 'ELX-1003');
+  assert.equal(messaging.findCurrentOrder(orders.map(order => ({ ...order, status: 'cancelled' }))), undefined);
+  assert.deepEqual(messaging.listSharedFiles(messages).map(file => file.attachment.name), ['jewellery-care.pdf', 'pearl-chain.jpg']);
+  for (const { id } of await staff.listConversations()) for (const { attachment } of (await staff.getConversation(id)).messages) {
+    if (attachment?.kind === 'image') assert.ok(fs.existsSync(path.join(root, 'public', attachment.src)), attachment.src);
+  }
+  assert.deepEqual([{ text: 'Hi' }, { text: '', attachment: { kind: 'voice', seconds: 3 } }, { text: '', attachment: { kind: 'file', name: 'a.pdf', sizeKb: 1 } }].map(messaging.getMessagePreview), ['Hi', 'Voice note', 'a.pdf']);
+  assert.deepEqual([320, 1950].map(messaging.formatFileSize), ['320 KB', '1.9 MB']);
+});

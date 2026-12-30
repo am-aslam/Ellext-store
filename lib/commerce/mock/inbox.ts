@@ -29,6 +29,10 @@ export function buildMockInbox(now: number): { orders: Order[]; conversations: {
     ],
     conversations: [
       { id: 'c1', customerId: 'cu1', unread: 2, messages: [
+        { id: 'm11', direction: 'in', text: 'The pearl chain arrived safely. It looks lovely!', sentAt: ago(3 * DAY), attachment: { kind: 'image', name: 'pearl-chain.jpg', sizeKb: 840, src: '/shop/chain.svg' } },
+        { id: 'm12', direction: 'out', text: 'Thank you for the photo! Here is your care guide.', sentAt: ago(3 * DAY - 12), status: 'read', attachment: { kind: 'file', name: 'jewellery-care.pdf', sizeKb: 320 } },
+        { id: 'm13', direction: 'in', text: '', sentAt: ago(DAY + 30), attachment: { kind: 'voice', seconds: 14 } },
+        { id: 'm14', direction: 'out', text: 'Yes, we have solitaire rings from size 6 to 8.', sentAt: ago(DAY), status: 'read' },
         { id: 'm1', direction: 'in', text: 'Hello, I would like to order:\nSolitaire Ring\nCode: ELX-R001\nOption: Size 7', sentAt: ago(25) },
         { id: 'm2', direction: 'out', text: 'Thank you! Size 7 is in stock. I have created order ELX-1003 for you.', sentAt: ago(20), status: 'read' },
         { id: 'm3', direction: 'in', text: 'Great. When will it arrive?', sentAt: ago(6) },
@@ -36,10 +40,11 @@ export function buildMockInbox(now: number): { orders: Order[]; conversations: {
       ] },
       { id: 'c2', customerId: 'cu2', unread: 0, messages: [
         { id: 'm5', direction: 'in', text: 'Has my bangle been shipped?', sentAt: ago(23 * HOUR + 20) },
-        { id: 'm6', direction: 'out', text: 'Yes, it left our store this morning.', sentAt: ago(23 * HOUR), status: 'delivered' },
+        { id: 'm6', direction: 'out', text: 'Yes, it left our store this morning.', sentAt: ago(23 * HOUR + 5), status: 'delivered' },
+        { id: 'm15', direction: 'out', text: '', sentAt: ago(23 * HOUR), status: 'delivered', attachment: { kind: 'file', name: 'ELX-1001-invoice.pdf', sizeKb: 1950 } },
       ] },
       { id: 'c3', customerId: 'cu3', unread: 1, messages: [
-        { id: 'm7', direction: 'in', text: 'Do you have the wrap dress in size S?', sentAt: ago(30 * HOUR) },
+        { id: 'm7', direction: 'in', text: 'Do you have the wrap dress in size S?', sentAt: ago(30 * HOUR), attachment: { kind: 'image', name: 'wrap-dress.jpg', sizeKb: 1210, src: '/shop/dress.svg' } },
       ] },
       { id: 'c4', customerId: 'cu4', unread: 0, messages: [
         { id: 'm8', direction: 'in', text: 'Please add two pairs of the petal earrings as well.', sentAt: ago(4 * DAY) },

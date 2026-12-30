@@ -22,7 +22,7 @@ export function TemplatePicker({ values, onSend }: { values: Record<string, stri
         <input type="radio" name="template" value={option.id} checked={selectedId === option.id} onChange={() => setSelectedId(option.id)} />
         <span><b>{option.name}</b>{option.text}</span>
       </label>)}</fieldset>
-      <button type="submit" disabled={!selected}>Send template</button>
+      <button className="inbox-send" type="submit" disabled={!selected}>Send template</button>
     </> : <p>No templates are available.</p>}
   </form>;
 }

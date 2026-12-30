@@ -2,6 +2,10 @@
 export type Customer = { id: string; name: string; phone: string; address?: string };
 
 export type MessageStatus = 'sent' | 'delivered' | 'read' | 'failed';
+export type Attachment =
+  | { kind: 'image'; name: string; sizeKb: number; src: string }
+  | { kind: 'file'; name: string; sizeKb: number }
+  | { kind: 'voice'; seconds: number };
 export type Message = {
   id: string;
   direction: 'in' | 'out';
@@ -9,6 +13,7 @@ export type Message = {
   sentAt: string;
   status?: MessageStatus;
   templateId?: string;
+  attachment?: Attachment;
 };
 export type MessageTemplate = { id: string; name: string; body: string };
 
@@ -22,6 +27,6 @@ export type ConversationSummary = {
   customer: Customer;
   unread: number;
   lastCustomerMessageAt: string | null;
-  lastMessage: Pick<Message, 'text' | 'sentAt' | 'direction'>;
+  lastMessage: Pick<Message, 'text' | 'sentAt' | 'direction' | 'attachment'>;
 };
 export type Conversation = ConversationSummary & { messages: Message[]; orders: Order[] };
