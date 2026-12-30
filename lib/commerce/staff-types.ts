@@ -1,7 +1,8 @@
 // Staff-only shapes. Shop code must not import this file: it describes customer details.
 export type Customer = { id: string; name: string; phone: string; address?: string };
 
-export type MessageStatus = 'sent' | 'delivered' | 'read' | 'failed';
+/** "unconfirmed" means Meta never answered, so the reply may or may not have been sent. */
+export type MessageStatus = 'sending' | 'unconfirmed' | 'sent' | 'delivered' | 'read' | 'failed';
 export type Attachment =
   | { kind: 'image'; name: string; sizeKb: number; src: string }
   | { kind: 'file'; name: string; sizeKb: number }
@@ -12,10 +13,9 @@ export type Message = {
   text: string;
   sentAt: string;
   status?: MessageStatus;
-  templateId?: string;
+  staffName?: string;
   attachment?: Attachment;
 };
-export type MessageTemplate = { id: string; name: string; body: string };
 
 export type OrderStatus = 'new' | 'confirmed' | 'packed' | 'shipped' | 'delivered' | 'cancelled';
 /** Name, code, variant and price are copied when the order is placed, so later product edits never change it. */
@@ -33,4 +33,4 @@ export type ConversationSummary = {
   lastCustomerMessageAt: string | null;
   lastMessage: Pick<Message, 'text' | 'sentAt' | 'direction' | 'attachment'>;
 };
-export type Conversation = ConversationSummary & { messages: Message[]; orders: Order[] };
+export type Conversation = Pick<ConversationSummary, 'id' | 'customer' | 'lastCustomerMessageAt'> & { messages: Message[]; orders: Order[] };

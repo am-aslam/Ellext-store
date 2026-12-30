@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
-import { extractMessageEvents, isMatchingToken, isValidSignature, readRawBody } from '@/lib/whatsapp-webhook';
+import { saveWebhook } from '@/lib/whatsapp-inbox';
+import { describeForLog, isMatchingToken, isValidSignature, parseWebhook, readRawBody } from '@/lib/whatsapp-webhook';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -19,7 +20,8 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   const appSecret = process.env.WHATSAPP_APP_SECRET?.trim();
-  if (!appSecret) return NextResponse.json({ error: 'WhatsApp webhook is not configured.' }, { status: 503 });
+  const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID?.trim();
+  if (!appSecret || !phoneNumberId) return NextResponse.json({ error: 'WhatsApp webhook is not configured.' }, { status: 503 });
   const rawBody = await readRawBody(request, MAX_WEBHOOK_BODY_BYTES);
   if (!rawBody) return NextResponse.json({ error: 'Request body is too large.' }, { status: 413 });
   if (!isValidSignature(rawBody, request.headers.get('x-hub-signature-256'), appSecret)) {
@@ -28,7 +30,18 @@ export async function POST(request: Request) {
   let payload: unknown;
   try { payload = JSON.parse(rawBody.toString('utf8')); }
   catch { return NextResponse.json({ error: 'Request body must be valid JSON.' }, { status: 400 }); }
-  // Meta may deliver the same event more than once. Skip repeats here before saving messages.
-  for (const event of extractMessageEvents(payload)) console.info(JSON.stringify({ event: 'whatsapp_message_received', ...event }));
-  return NextResponse.json({ success: true });
+  const { messages, statuses, skipped, otherNumbers } = parseWebhook(payload, phoneNumberId);
+  if (skipped) console.warn(JSON.stringify({ event: 'whatsapp_messages_skipped', reason: 'no message or sender ID', count: skipped }));
+  if (otherNumbers) console.warn(JSON.stringify({ event: 'whatsapp_other_number_ignored', count: otherNumbers }));
+  if (!messages.length && !statuses.length) return NextResponse.json({ success: true });
+  try {
+    // Meta can send the same message more than once. Only new ones come back.
+    const saved = new Set(await saveWebhook(messages, statuses));
+    for (const message of messages) if (saved.delete(message.wa_message_id)) console.info(JSON.stringify({ event: 'whatsapp_message_received', ...describeForLog(message) }));
+    return NextResponse.json({ success: true });
+  } catch (error) {
+    // Anything but 200 makes Meta send it again later.
+    console.error(JSON.stringify({ event: 'whatsapp_save_failed', error: error instanceof Error ? error.message : 'unknown' }));
+    return NextResponse.json({ error: 'The message could not be saved.' }, { status: 500 });
+  }
 }

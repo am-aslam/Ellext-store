@@ -87,7 +87,7 @@ test('shop code can never reach staff data, existing products or auth', () => {
   assert.ok(seen.size > 10);
 });
 
-const staff = load(path.join(root, 'lib/commerce/staff-data.ts'));
+const staff = load(path.join(root, 'lib/commerce/staff-data.ts'), { '@/lib/whatsapp-inbox': {} });
 const messaging = load(path.join(root, 'lib/commerce/messaging.ts'));
 const HOUR = 60 * 60 * 1000;
 
@@ -102,39 +102,23 @@ test('reply window closes exactly 24 hours after the customer’s last message',
   assert.deepEqual([1, 59 * 60_000, HOUR, 23.5 * HOUR].map(messaging.formatTimeLeft), ['1m left', '59m left', '1h 0m left', '23h 30m left']);
 });
 
-test('a template with a missing value is never offered', () => {
-  assert.equal(messaging.fillTemplate('Hi {{name}}, order {{order}}', { name: 'A$&', order: 'X1' }), 'Hi A$&, order X1');
-  assert.equal(messaging.fillTemplate('Hi {{name}}, order {{order}}', { name: 'A' }), null);
-});
+const chats = [['c1', 2, 1], ['c2', 0, 23], ['c3', 1, 30], ['c4', 0, 96]].map(([id, unread, hoursAgo]) => ({ id, unread, lastCustomerMessageAt: new Date(Date.now() - hoursAgo * HOUR).toISOString() }));
+// The real functions are tested in whatsapp-inbox.test.cjs.
+const inbox = { listConversations: async () => chats, getConversation: async id => chats.find(chat => chat.id === id) ?? null };
 
-test('mock inbox covers open, closing and closed windows, with matching details', async () => {
-  const list = await staff.listConversations();
-  const windows = list.map(item => messaging.getReplyWindow(item.lastCustomerMessageAt, Date.now()));
-  assert.ok(windows.some(item => item.msLeft > 23 * HOUR));
-  assert.ok(windows.some(item => item.open && item.msLeft < HOUR));
-  assert.ok(windows.some(item => !item.open));
+test('demo orders use real shop product names', async () => {
   const products = new Map((await search({})).map(item => [item.code, item.name]));
-  for (const summary of list) {
-    assert.ok(!('messages' in summary) && !('orders' in summary), 'the list must stay light');
-    const conversation = await staff.getConversation(summary.id);
-    const times = conversation.messages.map(message => message.sentAt);
-    assert.deepEqual(times, [...times].sort());
-    for (const order of conversation.orders) {
-      assert.equal(order.customerId, conversation.customer.id);
-      for (const item of order.items) assert.equal(products.get(item.code), item.name);
-    }
-  }
-  assert.equal(await staff.getConversation('missing'), null);
+  for (const { items } of await staff.listOrders()) for (const item of items) assert.equal(products.get(item.code), item.name);
 });
 
 function loadStaffPage(section, file, user, data = {}) {
   const calls = [];
   const stop = kind => target => { throw new Error(`${kind}:${target ?? ''}`); };
-  const read = name => async (...args) => { calls.push(name); return (data[name] ?? staff[name])(...args); };
+  const read = name => async (...args) => { calls.push(name); return (data[name] ?? inbox[name] ?? staff[name])(...args); };
   const component = load(path.join(root, 'app', section, file), {
     '@/lib/auth': { getCurrentUser: async () => user },
     'next/navigation': { redirect: stop('redirect'), notFound: stop('notFound') },
-    '@/lib/commerce/staff-data': Object.fromEntries(['listConversations', 'getConversation', 'listMessageTemplates', 'listOrders', 'getOrder'].map(name => [name, read(name)])),
+    '@/lib/commerce/staff-data': Object.fromEntries(['listConversations', 'getConversation', 'listOrders', 'getOrder'].map(name => [name, read(name)])),
     '@/components/inbox/inbox-shell': { InboxShell: () => null },
     '@/components/inbox/chat-thread': { ChatThread: () => null },
     '@/components/orders/orders-shell': { OrdersShell: () => null },
@@ -167,9 +151,8 @@ test('signed-in staff get the inbox, and a failed list becomes an error state', 
   assert.equal(failed.props.conversations, null);
 });
 
-test('inbox tabs: New means unread, Closed means the reply window has closed', async () => {
-  const list = await staff.listConversations();
-  const ids = tab => list.filter(item => messaging.isInTab(item, tab, Date.now())).map(item => item.id);
+test('inbox tabs: New means unread, Closed means the reply window has closed', () => {
+  const ids = tab => chats.filter(item => messaging.isInTab(item, tab, Date.now())).map(item => item.id);
   assert.deepEqual(ids('All'), ['c1', 'c2', 'c3', 'c4']);
   assert.deepEqual(ids('New'), ['c1', 'c3']);
   assert.deepEqual(ids('Closed'), ['c3', 'c4']);
@@ -199,13 +182,11 @@ test('chat search matches text and file names, and treats symbols as plain text'
 });
 
 test('current order skips finished orders, and shared files skip voice notes', async () => {
-  const { orders, messages } = await staff.getConversation('c1');
+  const orders = (await staff.listOrders()).filter(order => order.customerId === 'cu1');
   assert.equal(messaging.findCurrentOrder(orders).number, 'ELX-1003');
   assert.equal(messaging.findCurrentOrder(orders.map(order => ({ ...order, status: 'cancelled' }))), undefined);
-  assert.deepEqual(messaging.listSharedFiles(messages).map(file => file.attachment.name), ['jewellery-care.pdf', 'pearl-chain.jpg']);
-  for (const { id } of await staff.listConversations()) for (const { attachment } of (await staff.getConversation(id)).messages) {
-    if (attachment?.kind === 'image') assert.ok(fs.existsSync(path.join(root, 'public', attachment.src)), attachment.src);
-  }
+  const messages = [{ kind: 'image', name: 'chain.jpg' }, { kind: 'voice', seconds: 3 }, undefined, { kind: 'file', name: 'care.pdf' }].map((attachment, index) => ({ id: String(index), sentAt: '', attachment }));
+  assert.deepEqual(messaging.listSharedFiles(messages).map(file => file.attachment.name), ['care.pdf', 'chain.jpg']);
   assert.deepEqual([{ text: 'Hi' }, { text: '', attachment: { kind: 'voice', seconds: 3 } }, { text: '', attachment: { kind: 'file', name: 'a.pdf', sizeKb: 1 } }].map(messaging.getMessagePreview), ['Hi', 'Voice note', 'a.pdf']);
   assert.deepEqual([320, 1950].map(messaging.formatFileSize), ['320 KB', '1.9 MB']);
 });
@@ -222,8 +203,9 @@ test('mock orders cover every status, with a valid history and matching products
   assert.deepEqual(new Set(orders.map(order => order.status)), new Set(orderRules.orderStatuses));
   assert.deepEqual(orders.map(order => order.placedAt), orders.map(order => order.placedAt).sort().reverse());
   const products = new Map((await search({})).map(item => [item.code, item.name]));
-  for (const { history, status, placedAt, items, customer, customerId } of orders) {
+  for (const { history, status, placedAt, items, customer, customerId, conversationId } of orders) {
     assert.equal(customer.id, customerId);
+    assert.equal(conversationId, null, 'demo orders must not link to real chats');
     assert.deepEqual([history[0].status, history[0].at, history[history.length - 1].status], ['new', placedAt, status]);
     history.slice(1).forEach((event, index) => { assert.ok(orderRules.canChangeStatus(history[index].status, event.status)); assert.ok(event.at > history[index].at); });
     for (const item of items) assert.equal(products.get(item.code), item.name);

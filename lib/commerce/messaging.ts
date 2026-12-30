@@ -3,7 +3,7 @@ import type { Conversation, ConversationSummary, Message, Order } from './staff-
 export const REPLY_WINDOW_MS = 24 * 60 * 60 * 1000;
 export const MAX_MESSAGE_LENGTH = 4096;
 
-/** WhatsApp allows free text for 24 hours after the customer's last message. The real backend must enforce this too. */
+/** WhatsApp allows free text for 24 hours after the customer's last message. This only guides the screen: the database enforces it in wa_start_reply. */
 export function getReplyWindow(lastCustomerMessageAt: string | null, now: number): { open: boolean; msLeft: number } {
   const last = lastCustomerMessageAt ? Date.parse(lastCustomerMessageAt) : NaN;
   if (!Number.isFinite(last)) return { open: false, msLeft: 0 };
@@ -14,13 +14,6 @@ export function getReplyWindow(lastCustomerMessageAt: string | null, now: number
 export function formatTimeLeft(ms: number): string {
   const minutes = Math.max(1, Math.floor(ms / 60_000));
   return minutes < 60 ? `${minutes}m left` : `${Math.floor(minutes / 60)}h ${minutes % 60}m left`;
-}
-
-/** Returns null when a placeholder has no value, so an incomplete template can never be sent. */
-export function fillTemplate(body: string, values: Record<string, string | undefined>): string | null {
-  let complete = true;
-  const text = body.replace(/\{\{(\w+)\}\}/g, (_match, key: string) => { const value = values[key]; if (!value) complete = false; return value ?? ''; });
-  return complete ? text : null;
 }
 
 const timeZone = 'Asia/Kolkata';

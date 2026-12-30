@@ -82,7 +82,7 @@ function getSupabase(): SupabaseClient | null {
   if (!supabaseUrl() || !anonKey()) return null;
   return createClient(supabaseUrl(), anonKey(), { auth: { autoRefreshToken: false, persistSession: false }, global: { fetch: supabaseFetch } });
 }
-function getSupabaseAdmin(): SupabaseClient | null {
+export function getSupabaseAdmin(): SupabaseClient | null {
   if (!supabaseUrl() || !adminKey()) return null;
   return createClient(supabaseUrl(), adminKey(), { auth: { autoRefreshToken: false, persistSession: false }, global: { fetch: supabaseFetch } });
 }
@@ -149,6 +149,8 @@ function insertUser(email: string, name: string, role: UserRole, password: strin
 }
 
 export async function createFirstSuperAdmin(email: string, name: string, password: string) {
+  // On a public site the first visitor could claim this account. Every Vercel deployment, preview or live, is a production build.
+  if (process.env.VERCEL || process.env.NODE_ENV === 'production') throw new Error('First-time setup is turned off on this site. Create the Super Admin from the development computer.');
   if (await hasSuperAdmin()) throw new Error('Super Admin setup is already complete. Sign in instead.');
   const remoteUser = await createRemoteUser(email, password, name, 'super_admin');
   if (remoteUser) return remoteUser;

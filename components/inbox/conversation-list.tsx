@@ -11,7 +11,7 @@ export function ConversationList({ conversations, activeId, now }: { conversatio
       <span>
         <span className="inbox-row"><b>{customer.name}</b><time dateTime={lastMessage.sentAt} suppressHydrationWarning>{day === 'Today' ? formatTime(lastMessage.sentAt) : day}</time></span>
         <span className="inbox-row"><span className="inbox-preview">{lastMessage.direction === 'out' && 'You: '}{getMessagePreview(lastMessage)}</span>{unread > 0 && <span className="inbox-unread">{unread}<span className="visually-hidden"> unread</span></span>}</span>
-        {!getReplyWindow(lastCustomerMessageAt, now).open && <small>Templates only</small>}
+        {!getReplyWindow(lastCustomerMessageAt, now).open && <small>Reply window closed</small>}
       </span>
     </Link></li>;
   })}</ul>;

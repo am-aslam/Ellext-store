@@ -11,6 +11,8 @@
     "test:shared-row": "node --test tests/shared-row-mutation.test.cjs",
     "test:commerce": "node --test tests/commerce.test.cjs",
     "test:whatsapp": "node --test tests/whatsapp-webhook.test.cjs",
+    "test:inbox": "node --test tests/whatsapp-inbox.test.cjs",
+    "test:inbox-db": "node --test tests/whatsapp-inbox-db.test.cjs",
     "db:migrate": "node scripts/migrate-database.cjs"
   },
   "dependencies": {

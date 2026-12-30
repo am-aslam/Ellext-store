@@ -1,0 +1,170 @@
+// Tests 002_whatsapp_inbox.sql. Set INBOX_TEST_DB_URL to a throwaway local Supabase Postgres; it drops the wa_ tables there.
+const assert = require('node:assert/strict');
+const { randomUUID } = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const { test, before, after, beforeEach } = require('node:test');
+const { Pool } = require('pg');
+
+const url = process.env.INBOX_TEST_DB_URL;
+if (!url) test('inbox database tests', { skip: 'INBOX_TEST_DB_URL is not set' }, () => {});
+else {
+  if (!['127.0.0.1', 'localhost'].includes(new URL(url).hostname)) throw new Error('These tests drop tables, so they only run on a local database.');
+  const pool = new Pool({ connectionString: url });
+  const migration = fs.readFileSync(path.join(__dirname, '../supabase/migrations/002_whatsapp_inbox.sql'), 'utf8');
+  const tables = ['wa_customers', 'wa_conversations', 'wa_messages'];
+  const HOUR = 3_600_000;
+  const ago = ms => new Date(Date.now() - ms).toISOString();
+  // Every call runs as the server's role, not as the database owner.
+  const as = async (role, sql, params = []) => {
+    const client = await pool.connect();
+    try { await client.query(`SET ROLE ${role}`); return (await client.query(sql, params)).rows; }
+    finally { await client.query('RESET ROLE'); client.release(); }
+  };
+  const server = (sql, params) => as('service_role', sql, params);
+  const incoming = (extra = {}) => ({ wa_message_id: `wamid.${randomUUID()}`, wa_user_id: 'IN.1', phone: '15555550123', name: 'Fake', type: 'text', body: 'Hi', sent_at: ago(1000), ...extra });
+  const save = async (messages, statuses = []) => (await server('SELECT public.wa_save_webhook($1::jsonb, $2::jsonb) AS saved', [JSON.stringify(messages), JSON.stringify(statuses)]))[0].saved;
+  const list = () => server('SELECT * FROM public.wa_list_conversations()');
+  const start = async (conversation, id = randomUUID(), body = 'Reply') => ({ id, ...(await server('SELECT * FROM public.wa_start_reply($1, $2, $3, $4, $5)', [conversation, id, body, 'staff-1', 'Staff']))[0] });
+  const finish = (id, status, waId = null, code = null) => server('SELECT public.wa_finish_reply($1, $2, $3, $4)', [id, status, waId, code]);
+  const message = async id => (await server('SELECT * FROM public.wa_messages WHERE id = $1', [id]))[0];
+  const status = (waId, value, messageId = null) => save([], [{ wa_message_id: waId, message_id: messageId, status: value, error_code: null }]);
+
+  before(async () => {
+    await pool.query('DROP TABLE IF EXISTS public.wa_messages, public.wa_conversations, public.wa_customers CASCADE');
+    const old = await pool.query("SELECT oid::regprocedure AS name FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname LIKE 'wa\\_%'");
+    for (const { name } of old.rows) await pool.query(`DROP FUNCTION ${name}`);
+    await pool.query(migration);
+  });
+  beforeEach(() => pool.query('TRUNCATE public.wa_customers CASCADE'));
+  after(() => pool.end());
+
+  test('the public roles cannot read, change or call anything', async () => {
+    await save([incoming()]);
+    const { rows } = await pool.query("SELECT relname, relrowsecurity FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relname = ANY($1)", [tables]);
+    assert.equal(rows.length, 3);
+    assert.ok(rows.every(row => row.relrowsecurity));
+    assert.equal((await pool.query('SELECT 1 FROM pg_policies WHERE tablename = ANY($1)', [tables])).rows.length, 0);
+    const functions = (await pool.query("SELECT oid, proname FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname LIKE 'wa\\_%'")).rows;
+    assert.equal(functions.length, 5);
+    for (const role of ['anon', 'authenticated']) {
+      for (const table of tables) for (const sql of [`SELECT * FROM public.${table}`, `DELETE FROM public.${table}`, `INSERT INTO public.${table} DEFAULT VALUES`]) await assert.rejects(as(role, sql), { code: '42501' }, `${role}: ${sql}`);
+      for (const { oid, proname } of functions) assert.equal((await pool.query('SELECT has_function_privilege($1, $2::oid, $3) AS ok', [role, oid, 'EXECUTE'])).rows[0].ok, false, `${role} ${proname}`);
+      await assert.rejects(as(role, 'SELECT * FROM public.wa_list_conversations()'), { code: '42501' });
+    }
+  });
+
+  test('row-level security still blocks the public if a grant is added by mistake', async () => {
+    await save([incoming()]);
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('GRANT SELECT ON public.wa_messages TO anon');
+      await client.query('SET LOCAL ROLE anon');
+      assert.equal((await client.query('SELECT * FROM public.wa_messages')).rows.length, 0);
+    } finally { await client.query('ROLLBACK'); client.release(); }
+  });
+
+  test('a repeated message is saved and counted once, even when deliveries overlap', async () => {
+    const first = incoming();
+    const saved = await Promise.all(Array.from({ length: 6 }, () => save([first])));
+    assert.equal(saved.flat().length, 1);
+    assert.deepEqual(await save([first, first]), []);
+    const [chat] = await list();
+    assert.equal(chat.unread, 1);
+  });
+
+  test('overlapping first messages create one customer', async () => {
+    await Promise.all(Array.from({ length: 6 }, () => save([incoming()])));
+    const chats = await list();
+    assert.equal(chats.length, 1);
+    assert.equal(chats[0].unread, 6);
+  });
+
+  test('one bad message in a call saves nothing, so Meta can send the whole call again', async () => {
+    await assert.rejects(save([incoming(), incoming({ phone: 'not a phone' })]));
+    assert.deepEqual(await list(), []);
+  });
+
+  test('customers are matched by WhatsApp ID first, and a hidden phone is allowed', async () => {
+    await save([incoming({ wa_user_id: null, sent_at: ago(4000) })]);
+    await save([incoming({ sent_at: ago(3000) })]);
+    await save([incoming({ phone: null, name: 'New name', sent_at: ago(2000) })]);
+    let chats = await list();
+    assert.equal(chats.length, 1, 'the phone-only customer is linked to the WhatsApp ID');
+    assert.deepEqual([chats[0].phone, chats[0].name, chats[0].unread], [null, 'New name', 3]);
+    await save([incoming({ sent_at: ago(500) })]);
+    assert.equal((await list())[0].phone, '15555550123', 'the phone returns when Meta sends it again');
+    await save([incoming({ wa_user_id: 'IN.2', phone: null })]);
+    await save([incoming({ wa_user_id: 'IN.3' })]);
+    chats = await list();
+    assert.equal(chats.length, 3, 'a phone number with a new owner is a new customer');
+  });
+
+  test('a message delivered late does not reopen the window or bring back old details', async () => {
+    await save([incoming({ sent_at: ago(HOUR), name: 'Current' })]);
+    const [before] = await list();
+    await save([incoming({ sent_at: ago(30 * HOUR), name: 'Old', phone: '15555550999' })]);
+    const [chat] = await list();
+    assert.deepEqual([chat.name, chat.phone, chat.last_customer_message_at], ['Current', '15555550123', before.last_customer_message_at]);
+    assert.equal(chat.unread, 2);
+  });
+
+  test('replies stop exactly when the 24 hours end, by the database clock', async () => {
+    await save([incoming({ sent_at: ago(24 * HOUR - 5000) })]);
+    const [{ id }] = await list();
+    assert.equal((await start(id)).outcome, 'ready');
+    await pool.query("UPDATE public.wa_conversations SET last_customer_message_at = clock_timestamp() - interval '24 hours'");
+    const late = await start(id);
+    assert.equal(late.outcome, 'window_closed');
+    assert.equal(await message(late.id), undefined, 'a refused reply is not saved');
+    await save([incoming({ sent_at: new Date(Date.now() + 48 * HOUR).toISOString() })]);
+    const [chat] = await list();
+    assert.ok(Date.parse(chat.last_customer_message_at) <= Date.now() + 5000, 'a time in the future cannot extend the window');
+    assert.equal((await start(randomUUID())).outcome, 'not_found');
+  });
+
+  test('the same reply sent several times at once is allowed once', async () => {
+    await save([incoming()]);
+    const [{ id }] = await list();
+    const reply = randomUUID();
+    const outcomes = (await Promise.all(Array.from({ length: 5 }, () => start(id, reply)))).map(row => row.outcome).sort();
+    assert.deepEqual(outcomes, ['duplicate', 'duplicate', 'duplicate', 'duplicate', 'ready']);
+  });
+
+  test('delivery updates only move forward', async () => {
+    await save([incoming()]);
+    const [{ id }] = await list();
+    const reply = await start(id);
+    await finish(reply.id, 'sent', 'wamid.reply');
+    await status('wamid.reply', 'read');
+    await status('wamid.reply', 'delivered');
+    await status('wamid.reply', 'failed');
+    assert.equal((await message(reply.id)).status, 'read');
+    await status('wamid.unknown', 'read');
+    assert.equal((await list())[0].unread, 1, 'updates never count as messages');
+  });
+
+  test('an update that arrives before the send call answers is kept', async () => {
+    await save([incoming()]);
+    const [{ id }] = await list();
+    const early = await start(id);
+    await status('wamid.early', 'delivered', early.id);
+    await finish(early.id, 'unconfirmed');
+    const row = await message(early.id);
+    assert.deepEqual([row.status, row.wa_message_id], ['delivered', 'wamid.early']);
+    const failed = await start(id);
+    await finish(failed.id, 'failed', null, 131047);
+    assert.deepEqual([(await message(failed.id)).status, (await message(failed.id)).error_code], ['failed', 131047]);
+  });
+
+  test('marking a chat read leaves newer messages unread', async () => {
+    await save([incoming()]);
+    const [{ id }] = await list();
+    const [{ id: seen }] = await server("SELECT id FROM public.wa_messages WHERE direction = 'in'");
+    await save([incoming()]);
+    await server('SELECT public.wa_mark_read($1, $2)', [id, seen]);
+    assert.equal((await list())[0].unread, 1);
+    await server('SELECT public.wa_mark_read($1, $2)', [randomUUID(), seen]);
+  });
+}
