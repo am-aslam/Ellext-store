@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit",
     "test:shared-row": "node --test tests/shared-row-mutation.test.cjs",
     "test:commerce": "node --test tests/commerce.test.cjs",
+    "test:whatsapp": "node --test tests/whatsapp-webhook.test.cjs",
     "db:migrate": "node scripts/migrate-database.cjs"
   },
   "dependencies": {
