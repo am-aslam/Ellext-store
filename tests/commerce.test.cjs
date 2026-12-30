@@ -17,13 +17,19 @@ function resolveLocal(specifier, fromFile) {
   return found;
 }
 
-function load(file) {
-  if (cache.has(file)) return cache.get(file).exports;
+// Files loaded with mocks are never cached, so one test cannot affect another.
+function load(file, mocks) {
+  if (!mocks && cache.has(file)) return cache.get(file).exports;
   const loaded = new Module(file, module);
-  cache.set(file, loaded);
+  if (!mocks) cache.set(file, loaded);
   const originalRequire = Module.createRequire(file);
-  loaded.require = specifier => { const local = resolveLocal(specifier, file); return local ? load(local) : originalRequire(specifier); };
-  loaded._compile(ts.transpileModule(fs.readFileSync(file, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, file);
+  loaded.require = specifier => {
+    if (mocks && Object.hasOwn(mocks, specifier)) return mocks[specifier];
+    if (specifier === 'server-only') return {};
+    const local = resolveLocal(specifier, file);
+    return local ? load(local, mocks) : originalRequire(specifier);
+  };
+  loaded._compile(ts.transpileModule(fs.readFileSync(file, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true } }).outputText, file);
   return loaded.exports;
 }
 
@@ -79,4 +85,80 @@ test('shop code can never reach staff data, existing products or auth', () => {
     for (const { fileName } of ts.preProcessFile(source).importedFiles) { const local = resolveLocal(fileName, file); if (local) queue.push(local); }
   }
   assert.ok(seen.size > 10);
+});
+
+const staff = load(path.join(root, 'lib/commerce/staff-data.ts'));
+const messaging = load(path.join(root, 'lib/commerce/messaging.ts'));
+const HOUR = 60 * 60 * 1000;
+
+test('reply window closes exactly 24 hours after the customer’s last message', () => {
+  const last = '2026-12-30T10:00:00.000Z';
+  const at = offset => messaging.getReplyWindow(last, Date.parse(last) + offset);
+  assert.deepEqual(at(0), { open: true, msLeft: 24 * HOUR });
+  assert.deepEqual(at(24 * HOUR - 1), { open: true, msLeft: 1 });
+  assert.deepEqual(at(24 * HOUR), { open: false, msLeft: 0 });
+  assert.deepEqual(at(-HOUR), { open: true, msLeft: 24 * HOUR }, 'a slow clock must not extend the window');
+  for (const missing of [null, 'not a date']) assert.equal(messaging.getReplyWindow(missing, Date.now()).open, false);
+  assert.deepEqual([1, 59 * 60_000, HOUR, 23.5 * HOUR].map(messaging.formatTimeLeft), ['1m left', '59m left', '1h 0m left', '23h 30m left']);
+});
+
+test('a template with a missing value is never offered', () => {
+  assert.equal(messaging.fillTemplate('Hi {{name}}, order {{order}}', { name: 'A$&', order: 'X1' }), 'Hi A$&, order X1');
+  assert.equal(messaging.fillTemplate('Hi {{name}}, order {{order}}', { name: 'A' }), null);
+});
+
+test('mock inbox covers open, closing and closed windows, with matching details', async () => {
+  const list = await staff.listConversations();
+  const windows = list.map(item => messaging.getReplyWindow(item.lastCustomerMessageAt, Date.now()));
+  assert.ok(windows.some(item => item.msLeft > 23 * HOUR));
+  assert.ok(windows.some(item => item.open && item.msLeft < HOUR));
+  assert.ok(windows.some(item => !item.open));
+  const products = new Map((await search({})).map(item => [item.code, item.name]));
+  for (const summary of list) {
+    assert.ok(!('messages' in summary) && !('orders' in summary), 'the list must stay light');
+    const conversation = await staff.getConversation(summary.id);
+    const times = conversation.messages.map(message => message.sentAt);
+    assert.deepEqual(times, [...times].sort());
+    for (const order of conversation.orders) {
+      assert.equal(order.customerId, conversation.customer.id);
+      for (const item of order.items) assert.equal(products.get(item.code), item.name);
+    }
+  }
+  assert.equal(await staff.getConversation('missing'), null);
+});
+
+function loadInbox(file, user, data = {}) {
+  const calls = [];
+  const stop = kind => target => { throw new Error(`${kind}:${target ?? ''}`); };
+  const read = name => async (...args) => { calls.push(name); return (data[name] ?? staff[name])(...args); };
+  const component = load(path.join(root, 'app/inbox', file), {
+    '@/lib/auth': { getCurrentUser: async () => user },
+    'next/navigation': { redirect: stop('redirect'), notFound: stop('notFound') },
+    '@/lib/commerce/staff-data': Object.fromEntries(['listConversations', 'getConversation', 'listMessageTemplates'].map(name => [name, read(name)])),
+    '@/components/inbox/inbox-shell': { InboxShell: () => null },
+    '@/components/inbox/chat-thread': { ChatThread: () => null },
+  }).default;
+  return { component, calls };
+}
+
+test('every inbox entry point sends signed-out visitors to sign-in before reading data', async () => {
+  const files = ['layout.tsx', 'page.tsx', '[id]/page.tsx'];
+  const found = fs.readdirSync(path.join(root, 'app/inbox'), { recursive: true }).map(file => file.split(path.sep).join('/')).filter(file => /(^|\/)(page|layout|route)\.tsx?$/.test(file));
+  assert.deepEqual(found.sort(), [...files].sort(), 'add new inbox routes to this test');
+  for (const file of files) {
+    const { component, calls } = loadInbox(file, null);
+    await assert.rejects(component({ params: { id: 'c1' }, children: null }), /^Error: redirect:\/sign-in\?next=%2Finbox$/, file);
+    assert.deepEqual(calls, [], file);
+  }
+});
+
+test('signed-in staff get the inbox, and a failed list becomes an error state', async t => {
+  const user = { id: 'u', email: 'a@example.invalid', name: 'A', role: 'admin' };
+  const good = await loadInbox('layout.tsx', user).component({ children: null });
+  assert.equal(good.props.conversations.length, 4);
+  assert.equal((await loadInbox('[id]/page.tsx', user).component({ params: { id: 'c1' } })).props.conversation.id, 'c1');
+  await assert.rejects(loadInbox('[id]/page.tsx', user).component({ params: { id: 'nope' } }), /notFound/);
+  t.mock.method(console, 'error', () => {});
+  const failed = await loadInbox('layout.tsx', user, { listConversations: async () => { throw new Error('offline'); } }).component({ children: null });
+  assert.equal(failed.props.conversations, null);
 });

@@ -3,17 +3,18 @@
 import Link from 'next/link';
 import { BrandLogo } from '@/components/brand-logo';
 import { useEffect, useState } from 'react';
-import { ArrowLeftRight, ChartNoAxesColumnIncreasing, LayoutDashboard, Menu, Percent, ReceiptText, Store, TrendingUp, X } from 'lucide-react';
+import { ArrowLeftRight, ChartNoAxesColumnIncreasing, LayoutDashboard, Menu, MessageCircle, Percent, ReceiptText, Store, TrendingUp, X } from 'lucide-react';
 
-type FinanceRoute = '/' | '/currency-exchange' | '/product-percentage' | '/selling-details' | '/ellext-retailers' | '/expense-ledger' | '/company-growth';
+export type FinanceRoute = '/' | '/currency-exchange' | '/product-percentage' | '/selling-details' | '/ellext-retailers' | '/expense-ledger' | '/inbox' | '/company-growth';
 
-const routes: { href: FinanceRoute; label: string; icon: typeof LayoutDashboard }[] = [
+export const financeRoutes: { href: FinanceRoute; label: string; icon: typeof LayoutDashboard }[] = [
   { href: '/', label: 'Dashboard', icon: LayoutDashboard },
   { href: '/currency-exchange', label: 'Currency Exchange', icon: ArrowLeftRight },
   { href: '/product-percentage', label: 'Product Percentage', icon: Percent },
   { href: '/selling-details', label: 'Selling Details', icon: ChartNoAxesColumnIncreasing },
   { href: '/ellext-retailers', label: 'Retailers', icon: Store },
   { href: '/expense-ledger', label: 'Expense Ledger', icon: ReceiptText },
+  { href: '/inbox', label: 'Inbox', icon: MessageCircle },
   { href: '/company-growth', label: 'Company Growth', icon: TrendingUp },
 ];
 
@@ -41,7 +42,7 @@ export function MobileFinanceNav({ active }: { active: FinanceRoute }) {
           <button className="finance-mobile-close" type="button" aria-label="Close navigation" onClick={() => setOpen(false)}><X size={19} /></button>
         </div>
         <nav className="primary-nav" aria-label="Main navigation">
-          {routes.filter(route => route.href !== '/company-growth' || active === '/company-growth').map(({ href, label, icon: Icon }) => <Link key={href} href={href} className={`nav-link ${active === href ? 'selected' : ''}`} aria-current={active === href ? 'page' : undefined} onClick={() => setOpen(false)}>
+          {financeRoutes.filter(route => route.href !== '/company-growth' || active === '/company-growth').map(({ href, label, icon: Icon }) => <Link key={href} href={href} className={`nav-link ${active === href ? 'selected' : ''}`} aria-current={active === href ? 'page' : undefined} onClick={() => setOpen(false)}>
             <Icon size={19} strokeWidth={1.8} /><span>{label}</span>
           </Link>)}
         </nav>

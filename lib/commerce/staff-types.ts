@@ -1,0 +1,27 @@
+// Staff-only shapes. Shop code must not import this file: it describes customer details.
+export type Customer = { id: string; name: string; phone: string; address?: string };
+
+export type MessageStatus = 'sent' | 'delivered' | 'read' | 'failed';
+export type Message = {
+  id: string;
+  direction: 'in' | 'out';
+  text: string;
+  sentAt: string;
+  status?: MessageStatus;
+  templateId?: string;
+};
+export type MessageTemplate = { id: string; name: string; body: string };
+
+export type OrderStatus = 'new' | 'confirmed' | 'packed' | 'shipped' | 'delivered' | 'cancelled';
+/** Name, code, variant and price are copied when the order is placed, so later product edits never change it. */
+export type OrderItem = { name: string; code: string; variant?: string; priceInr: number; quantity: number };
+export type Order = { id: string; number: string; customerId: string; placedAt: string; status: OrderStatus; items: OrderItem[] };
+
+export type ConversationSummary = {
+  id: string;
+  customer: Customer;
+  unread: number;
+  lastCustomerMessageAt: string | null;
+  lastMessage: Pick<Message, 'text' | 'sentAt' | 'direction'>;
+};
+export type Conversation = ConversationSummary & { messages: Message[]; orders: Order[] };

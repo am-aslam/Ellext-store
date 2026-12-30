@@ -4,7 +4,7 @@ import Image from 'next/image';
 import Link from 'next/link';
 import { BrandLogo } from '@/components/brand-logo';
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
-import { ArrowLeftRight, Archive, ChartNoAxesColumnIncreasing, Check, LayoutDashboard, LogOut, Pencil, Percent, Plus, ReceiptText, Store, Trash2, Upload, X } from 'lucide-react';
+import { ArrowLeftRight, Archive, ChartNoAxesColumnIncreasing, Check, LayoutDashboard, LogOut, Pencil, MessageCircle, Percent, Plus, ReceiptText, Store, Trash2, Upload, X } from 'lucide-react';
 import { defaultProductCategories, isStoredCurrencyRate, isStoredCurrencyRows, isStoredSellingEntries, storageKeys, type CurrencyRateSnapshot, type CurrencyRow } from '../../lib/storage';
 import { MobileFinanceNav } from '../../components/mobile-finance-nav';
 import { deleteSharedDashboardRow, loadSharedDashboardValue, readCachedSharedDashboardValue, reconcileSharedReferences, saveSharedDashboardRow, saveSharedDashboardValue } from '../../lib/shared-dashboard';
@@ -189,6 +189,7 @@ export default function CurrencyExchangePage() {
           <Link className="nav-link" href="/selling-details"><ChartNoAxesColumnIncreasing size={19} strokeWidth={1.8} /><span>Selling Details</span></Link>
           <Link className="nav-link" href="/ellext-retailers"><Store size={19} strokeWidth={1.8} /><span>Retailers</span></Link>
           <Link className="nav-link" href="/expense-ledger"><ReceiptText size={19} strokeWidth={1.8} /><span>Expense Ledger</span></Link>
+          <Link className="nav-link" href="/inbox"><MessageCircle size={19} strokeWidth={1.8} /><span>Inbox</span></Link>
         </nav>
         <div className="currency-sidebar-note"><span className="currency-rate-icon"><ArrowLeftRight size={18} /></span><span>Daily USD to INR<br /><b>{rate ? rate.usdToInr.toFixed(2) : 'Loading rate'}</b></span></div>
         <button className="logout currency-logout" onClick={signOut}><LogOut size={17} /> Sign out</button>
