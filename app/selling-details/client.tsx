@@ -4,7 +4,7 @@ import Image from 'next/image';
 import Link from 'next/link';
 import { BrandLogo } from '@/components/brand-logo';
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowLeftRight, Check, ChartNoAxesColumnIncreasing, LayoutDashboard, LockKeyhole, LogOut, MessageCircle, Percent, Plus, ReceiptText, Store, UnlockKeyhole, X } from 'lucide-react';
+import { ArrowLeftRight, Check, ChartNoAxesColumnIncreasing, LayoutDashboard, LockKeyhole, LogOut, MessageCircle, Package, Percent, Plus, ReceiptText, Store, UnlockKeyhole, X } from 'lucide-react';
 import { isStoredCurrencyRows, isStoredProductIncreases, isStoredSellingEntries, storageKeys, type CurrencyRow, type ProductIncrease, type SellingEntry } from '../../lib/storage';
 import { MobileFinanceNav } from '../../components/mobile-finance-nav';
 import { loadSharedDashboardValue, readCachedSharedDashboardValue, reconcileSharedReferences, saveSharedDashboardRow } from '../../lib/shared-dashboard';
@@ -107,6 +107,7 @@ export default function SellingDetailsPage() {
           <Link className="nav-link" href="/ellext-retailers"><Store size={19} strokeWidth={1.8} /><span>Retailers</span></Link>
           <Link className="nav-link" href="/expense-ledger"><ReceiptText size={19} strokeWidth={1.8} /><span>Expense Ledger</span></Link>
           <Link className="nav-link" href="/inbox"><MessageCircle size={19} strokeWidth={1.8} /><span>Inbox</span></Link>
+          <Link className="nav-link" href="/orders"><Package size={19} strokeWidth={1.8} /><span>Orders</span></Link>
         </nav>
         <div className="currency-sidebar-note"><span className="currency-rate-icon"><ChartNoAxesColumnIncreasing size={18} /></span><span>Units sold<br /><b>{totals.sold.toLocaleString('en-IN')}</b></span></div>
         <button className="logout currency-logout" onClick={signOut}><LogOut size={17} /> Sign out</button>

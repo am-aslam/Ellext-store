@@ -3,9 +3,9 @@
 import Link from 'next/link';
 import { BrandLogo } from '@/components/brand-logo';
 import { useEffect, useState } from 'react';
-import { ArrowLeftRight, ChartNoAxesColumnIncreasing, LayoutDashboard, Menu, MessageCircle, Percent, ReceiptText, Store, TrendingUp, X } from 'lucide-react';
+import { ArrowLeftRight, ChartNoAxesColumnIncreasing, LayoutDashboard, Menu, MessageCircle, Package, Percent, ReceiptText, Store, TrendingUp, X } from 'lucide-react';
 
-export type FinanceRoute = '/' | '/currency-exchange' | '/product-percentage' | '/selling-details' | '/ellext-retailers' | '/expense-ledger' | '/inbox' | '/company-growth';
+export type FinanceRoute = '/' | '/currency-exchange' | '/product-percentage' | '/selling-details' | '/ellext-retailers' | '/expense-ledger' | '/inbox' | '/orders' | '/company-growth';
 
 export const financeRoutes: { href: FinanceRoute; label: string; icon: typeof LayoutDashboard }[] = [
   { href: '/', label: 'Dashboard', icon: LayoutDashboard },
@@ -15,6 +15,7 @@ export const financeRoutes: { href: FinanceRoute; label: string; icon: typeof La
   { href: '/ellext-retailers', label: 'Retailers', icon: Store },
   { href: '/expense-ledger', label: 'Expense Ledger', icon: ReceiptText },
   { href: '/inbox', label: 'Inbox', icon: MessageCircle },
+  { href: '/orders', label: 'Orders', icon: Package },
   { href: '/company-growth', label: 'Company Growth', icon: TrendingUp },
 ];
 

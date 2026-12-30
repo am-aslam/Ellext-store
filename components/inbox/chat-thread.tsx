@@ -4,6 +4,8 @@ import Link from 'next/link';
 import { ArrowLeft, Search, UserRound } from 'lucide-react';
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { findCurrentOrder, formatDay, formatTime, formatTimeLeft, getReplyWindow, listSharedFiles, searchMessages, splitMatches } from '@/lib/commerce/messaging';
+import { applyOrderChanges } from '@/lib/commerce/orders';
+import { useOrderChanges } from '@/components/orders/order-changes';
 import type { Conversation, MessageStatus } from '@/lib/commerce/staff-types';
 import { MessageAttachment } from './attachment';
 import { Avatar } from './avatar';
@@ -15,7 +17,9 @@ import { TemplatePicker } from './template-picker';
 const statusLabels: Record<MessageStatus, string> = { sent: 'Sent', delivered: 'Delivered', read: 'Read', failed: 'Not delivered' };
 
 export function ChatThread({ conversation }: { conversation: Conversation }) {
-  const { id, customer, orders, lastCustomerMessageAt } = conversation;
+  const { id, customer, lastCustomerMessageAt } = conversation;
+  const orderChanges = useOrderChanges();
+  const orders = conversation.orders.map(order => applyOrderChanges(order, orderChanges));
   const { now, refreshNow, sent, addSent } = useInbox();
   const [showDetails, setShowDetails] = useState(false);
   const [showSearch, setShowSearch] = useState(false);

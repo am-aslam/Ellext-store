@@ -20,7 +20,11 @@ export type MessageTemplate = { id: string; name: string; body: string };
 export type OrderStatus = 'new' | 'confirmed' | 'packed' | 'shipped' | 'delivered' | 'cancelled';
 /** Name, code, variant and price are copied when the order is placed, so later product edits never change it. */
 export type OrderItem = { name: string; code: string; variant?: string; priceInr: number; quantity: number };
-export type Order = { id: string; number: string; customerId: string; placedAt: string; status: OrderStatus; items: OrderItem[] };
+export type OrderEvent = { status: OrderStatus; at: string };
+export type Order = { id: string; number: string; customerId: string; placedAt: string; status: OrderStatus; history: OrderEvent[]; items: OrderItem[] };
+export type StaffOrder = Order & { customer: Customer; conversationId: string | null };
+/** Status changes made in this tab, by order ID. */
+export type OrderChanges = Record<string, OrderEvent[]>;
 
 export type ConversationSummary = {
   id: string;

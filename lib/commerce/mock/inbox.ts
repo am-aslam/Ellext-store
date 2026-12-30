@@ -1,4 +1,4 @@
-import type { Customer, Message, MessageTemplate, Order } from '../staff-types';
+import type { Customer, Message, MessageTemplate, Order, OrderItem, OrderStatus } from '../staff-types';
 
 const MINUTE = 60_000;
 const HOUR = 60;
@@ -20,12 +20,18 @@ export const mockTemplates: MessageTemplate[] = [
 /** Times are relative to now, so the demo always has open, closing and closed reply windows. */
 export function buildMockInbox(now: number): { orders: Order[]; conversations: { id: string; customerId: string; unread: number; messages: Message[] }[] } {
   const ago = (minutes: number) => new Date(now - minutes * MINUTE).toISOString();
+  const order = (id: string, number: string, customerId: string, steps: [OrderStatus, number][], items: OrderItem[]): Order => {
+    const history = steps.map(([status, minutes]) => ({ status, at: ago(minutes) }));
+    return { id, number, customerId, items, history, placedAt: history[0].at, status: history[history.length - 1].status };
+  };
   return {
     orders: [
-      { id: 'o1', number: 'ELX-1001', customerId: 'cu2', placedAt: ago(5 * DAY), status: 'shipped', items: [{ name: 'Classic Bangle', code: 'ELX-B001', priceInr: 1850, quantity: 1 }] },
-      { id: 'o2', number: 'ELX-1002', customerId: 'cu4', placedAt: ago(4 * DAY), status: 'packed', items: [{ name: 'Everyday Midi Dress', code: 'ELX-D001', variant: 'M', priceInr: 2499, quantity: 1 }, { name: 'Petal Earrings', code: 'ELX-E001', priceInr: 899, quantity: 2 }] },
-      { id: 'o3', number: 'ELX-1003', customerId: 'cu1', placedAt: ago(20), status: 'new', items: [{ name: 'Solitaire Ring', code: 'ELX-R001', variant: 'Size 7', priceInr: 1299, quantity: 1 }] },
-      { id: 'o4', number: 'ELX-0990', customerId: 'cu1', placedAt: ago(40 * DAY), status: 'delivered', items: [{ name: 'Pearl Drop Chain', code: 'ELX-C001', priceInr: 2199, quantity: 1 }] },
+      order('o1', 'ELX-1001', 'cu2', [['new', 5 * DAY], ['confirmed', 5 * DAY - 40], ['packed', 3 * DAY], ['shipped', DAY + 60]], [{ name: 'Classic Bangle', code: 'ELX-B001', priceInr: 1850, quantity: 1 }]),
+      order('o2', 'ELX-1002', 'cu4', [['new', 4 * DAY], ['confirmed', 4 * DAY - 30], ['packed', 2 * DAY + 90]], [{ name: 'Everyday Midi Dress', code: 'ELX-D001', variant: 'M', priceInr: 2499, quantity: 1 }, { name: 'Petal Earrings', code: 'ELX-E001', priceInr: 899, quantity: 2 }]),
+      order('o3', 'ELX-1003', 'cu1', [['new', 20]], [{ name: 'Solitaire Ring', code: 'ELX-R001', variant: 'Size 7', priceInr: 1299, quantity: 1 }]),
+      order('o4', 'ELX-0990', 'cu1', [['new', 40 * DAY], ['confirmed', 40 * DAY - 25], ['packed', 39 * DAY], ['shipped', 38 * DAY], ['delivered', 35 * DAY]], [{ name: 'Pearl Drop Chain', code: 'ELX-C001', priceInr: 2199, quantity: 1 }]),
+      order('o5', 'ELX-0995', 'cu4', [['new', 12 * DAY], ['cancelled', 11 * DAY]], [{ name: 'Textured Bangle', code: 'ELX-B002', priceInr: 2050, quantity: 1 }]),
+      order('o6', 'ELX-1000', 'cu2', [['new', 6 * DAY], ['confirmed', 6 * DAY - 90]], [{ name: 'Petal Earrings', code: 'ELX-E001', priceInr: 899, quantity: 1 }]),
     ],
     conversations: [
       { id: 'c1', customerId: 'cu1', unread: 2, messages: [

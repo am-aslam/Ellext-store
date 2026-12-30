@@ -127,39 +127,43 @@ test('mock inbox covers open, closing and closed windows, with matching details'
   assert.equal(await staff.getConversation('missing'), null);
 });
 
-function loadInbox(file, user, data = {}) {
+function loadStaffPage(section, file, user, data = {}) {
   const calls = [];
   const stop = kind => target => { throw new Error(`${kind}:${target ?? ''}`); };
   const read = name => async (...args) => { calls.push(name); return (data[name] ?? staff[name])(...args); };
-  const component = load(path.join(root, 'app/inbox', file), {
+  const component = load(path.join(root, 'app', section, file), {
     '@/lib/auth': { getCurrentUser: async () => user },
     'next/navigation': { redirect: stop('redirect'), notFound: stop('notFound') },
-    '@/lib/commerce/staff-data': Object.fromEntries(['listConversations', 'getConversation', 'listMessageTemplates'].map(name => [name, read(name)])),
+    '@/lib/commerce/staff-data': Object.fromEntries(['listConversations', 'getConversation', 'listMessageTemplates', 'listOrders', 'getOrder'].map(name => [name, read(name)])),
     '@/components/inbox/inbox-shell': { InboxShell: () => null },
     '@/components/inbox/chat-thread': { ChatThread: () => null },
+    '@/components/orders/orders-shell': { OrdersShell: () => null },
+    '@/components/orders/order-detail': { OrderDetail: () => null },
   }).default;
   return { component, calls };
 }
 
-test('every inbox entry point sends signed-out visitors to sign-in before reading data', async () => {
+test('every inbox and orders entry point sends signed-out visitors to sign-in before reading data', async () => {
   const files = ['layout.tsx', 'page.tsx', '[id]/page.tsx'];
-  const found = fs.readdirSync(path.join(root, 'app/inbox'), { recursive: true }).map(file => file.split(path.sep).join('/')).filter(file => /(^|\/)(page|layout|route)\.tsx?$/.test(file));
-  assert.deepEqual(found.sort(), [...files].sort(), 'add new inbox routes to this test');
-  for (const file of files) {
-    const { component, calls } = loadInbox(file, null);
-    await assert.rejects(component({ params: { id: 'c1' }, children: null }), /^Error: redirect:\/sign-in\?next=%2Finbox$/, file);
-    assert.deepEqual(calls, [], file);
+  for (const section of ['inbox', 'orders']) {
+    const found = fs.readdirSync(path.join(root, 'app', section), { recursive: true }).map(file => file.split(path.sep).join('/')).filter(file => /(^|\/)(page|layout|route)\.tsx?$/.test(file));
+    assert.deepEqual(found.sort(), [...files].sort(), `add new ${section} routes to this test`);
+    for (const file of files) {
+      const { component, calls } = loadStaffPage(section, file, null);
+      await assert.rejects(component({ params: { id: 'c1' }, children: null }), { message: `redirect:/sign-in?next=%2F${section}` }, file);
+      assert.deepEqual(calls, [], file);
+    }
   }
 });
 
 test('signed-in staff get the inbox, and a failed list becomes an error state', async t => {
   const user = { id: 'u', email: 'a@example.invalid', name: 'A', role: 'admin' };
-  const good = await loadInbox('layout.tsx', user).component({ children: null });
+  const good = await loadStaffPage('inbox', 'layout.tsx', user).component({ children: null });
   assert.equal(good.props.conversations.length, 4);
-  assert.equal((await loadInbox('[id]/page.tsx', user).component({ params: { id: 'c1' } })).props.conversation.id, 'c1');
-  await assert.rejects(loadInbox('[id]/page.tsx', user).component({ params: { id: 'nope' } }), /notFound/);
+  assert.equal((await loadStaffPage('inbox', '[id]/page.tsx', user).component({ params: { id: 'c1' } })).props.conversation.id, 'c1');
+  await assert.rejects(loadStaffPage('inbox', '[id]/page.tsx', user).component({ params: { id: 'nope' } }), /notFound/);
   t.mock.method(console, 'error', () => {});
-  const failed = await loadInbox('layout.tsx', user, { listConversations: async () => { throw new Error('offline'); } }).component({ children: null });
+  const failed = await loadStaffPage('inbox', 'layout.tsx', user, { listConversations: async () => { throw new Error('offline'); } }).component({ children: null });
   assert.equal(failed.props.conversations, null);
 });
 
@@ -204,4 +208,57 @@ test('current order skips finished orders, and shared files skip voice notes', a
   }
   assert.deepEqual([{ text: 'Hi' }, { text: '', attachment: { kind: 'voice', seconds: 3 } }, { text: '', attachment: { kind: 'file', name: 'a.pdf', sizeKb: 1 } }].map(messaging.getMessagePreview), ['Hi', 'Voice note', 'a.pdf']);
   assert.deepEqual([320, 1950].map(messaging.formatFileSize), ['320 KB', '1.9 MB']);
+});
+
+const orderRules = load(path.join(root, 'lib/commerce/orders.ts'));
+
+test('orders move one step at a time and can be cancelled only before shipping', () => {
+  const allowed = orderRules.orderStatuses.flatMap(from => orderRules.orderStatuses.filter(to => orderRules.canChangeStatus(from, to)).map(to => `${from}>${to}`));
+  assert.deepEqual(allowed, ['new>confirmed', 'new>cancelled', 'confirmed>packed', 'confirmed>cancelled', 'packed>shipped', 'packed>cancelled', 'shipped>delivered']);
+});
+
+test('mock orders cover every status, with a valid history and matching products', async () => {
+  const orders = await staff.listOrders();
+  assert.deepEqual(new Set(orders.map(order => order.status)), new Set(orderRules.orderStatuses));
+  assert.deepEqual(orders.map(order => order.placedAt), orders.map(order => order.placedAt).sort().reverse());
+  const products = new Map((await search({})).map(item => [item.code, item.name]));
+  for (const { history, status, placedAt, items, customer, customerId } of orders) {
+    assert.equal(customer.id, customerId);
+    assert.deepEqual([history[0].status, history[0].at, history[history.length - 1].status], ['new', placedAt, status]);
+    history.slice(1).forEach((event, index) => { assert.ok(orderRules.canChangeStatus(history[index].status, event.status)); assert.ok(event.at > history[index].at); });
+    for (const item of items) assert.equal(products.get(item.code), item.name);
+  }
+  assert.equal(await staff.getOrder('missing'), null);
+});
+
+test('status changes update a copy of the order and its history', async () => {
+  const order = await staff.getOrder('o3');
+  const event = { status: 'confirmed', at: '2026-12-30T10:00:00.000Z' };
+  const changed = orderRules.applyOrderChanges(order, { o3: [event] });
+  assert.deepEqual([changed.status, changed.history.length, changed.history[1]], ['confirmed', 2, event]);
+  assert.deepEqual([order.status, order.history.length], ['new', 1]);
+  assert.equal(orderRules.applyOrderChanges(order, { o1: [event] }), order);
+});
+
+test('order search and status filter work together', async () => {
+  const orders = await staff.listOrders();
+  const find = (query, status = '') => orderRules.filterOrders(orders, query, status).map(order => order.number);
+  assert.equal(find('').length, 6);
+  assert.deepEqual(find('elx-1002'), ['ELX-1002']);
+  assert.deepEqual(find('asha'), ['ELX-1003', 'ELX-0990']);
+  assert.deepEqual(find('+910000000002'), ['ELX-1001', 'ELX-1000']);
+  assert.deepEqual(find('petal joseph'), ['ELX-1002']);
+  assert.deepEqual(find('joseph', 'cancelled'), ['ELX-0995']);
+  assert.deepEqual(find('asha', 'packed'), []);
+  assert.equal(orderRules.getOrderTotal(await staff.getOrder('o2')), 4297);
+});
+
+test('signed-in staff get the orders, and a failed list becomes an error state', async t => {
+  const user = { id: 'u', email: 'a@example.invalid', name: 'A', role: 'admin' };
+  assert.equal((await loadStaffPage('orders', 'layout.tsx', user).component({ children: null })).props.orders.length, 6);
+  assert.equal((await loadStaffPage('orders', '[id]/page.tsx', user).component({ params: { id: 'o1' } })).props.order.number, 'ELX-1001');
+  await assert.rejects(loadStaffPage('orders', '[id]/page.tsx', user).component({ params: { id: 'nope' } }), /notFound/);
+  t.mock.method(console, 'error', () => {});
+  const failed = await loadStaffPage('orders', 'layout.tsx', user, { listOrders: async () => { throw new Error('offline'); } }).component({ children: null });
+  assert.equal(failed.props.orders, null);
 });

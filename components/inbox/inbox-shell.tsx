@@ -73,7 +73,7 @@ export function InboxShell({ conversations, templates, serverNow, children }: { 
   })).sort((a, b) => b.lastMessage.sentAt.localeCompare(a.lastMessage.sentAt));
 
   return <InboxContext.Provider value={state}><main className="inbox-page" data-chat={activeId ? 'open' : 'none'}><div className="inbox-card">
-    <InboxRail />
+    <InboxRail active="/inbox" />
     <section className="inbox-list-pane" aria-label="Conversations">
       <div className="finance-mobile-topline"><MobileFinanceNav active="/inbox" /><Link href="/" className="currency-mobile-home"><BrandLogo /></Link></div>
       <header className="inbox-heading"><h1>Inbox</h1><span className="inbox-demo" title="Nothing is sent or saved">Demo data</span></header>

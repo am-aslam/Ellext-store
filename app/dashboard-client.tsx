@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { BrandLogo } from '@/components/brand-logo';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowLeftRight, ChartNoAxesColumnIncreasing, LayoutDashboard, LogOut, Menu, MessageCircle, Percent, ReceiptText, ShieldCheck, ShoppingBag, Store, TrendingUp, X } from 'lucide-react';
+import { ArrowLeftRight, ChartNoAxesColumnIncreasing, LayoutDashboard, LogOut, Menu, MessageCircle, Package, Percent, ReceiptText, ShieldCheck, ShoppingBag, Store, TrendingUp, X } from 'lucide-react';
 import { isStoredCurrencyRows, isStoredProductIncreases, isStoredSellingEntries, storageKeys, type CurrencyRow, type ProductIncrease, type SellingEntry } from '../lib/storage';
 import { getSharedDataDiagnostics, loadDashboardOverview, readCachedSharedDashboardValue, reconcileSharedReferences } from '../lib/shared-dashboard';
 import { fetchWithDataLoading } from '@/lib/data-fetch';
@@ -29,6 +29,7 @@ function DashboardSidebar({ open, onClose, data, isSuperAdmin }: { open: boolean
         <Link className="nav-link" href="/ellext-retailers" onClick={onClose}><Store size={19} /><span>Retailers</span></Link>
         <Link className="nav-link" href="/expense-ledger" onClick={onClose}><ReceiptText size={19} /><span>Expense Ledger</span></Link>
         <Link className="nav-link" href="/inbox" onClick={onClose}><MessageCircle size={19} /><span>Inbox</span></Link>
+        <Link className="nav-link" href="/orders" onClick={onClose}><Package size={19} /><span>Orders</span></Link>
         {isSuperAdmin && <Link className="nav-link" href="/super-admin" onClick={onClose}><ShieldCheck size={19} /><span>Super Admin</span></Link>}
         {isSuperAdmin && <Link className="nav-link" href="/company-growth" onClick={onClose}><TrendingUp size={19} /><span>Company Growth</span></Link>}
       </nav>

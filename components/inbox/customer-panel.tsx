@@ -1,18 +1,19 @@
+import Link from 'next/link';
+import { OrderStatusBadge } from '@/components/orders/order-status-badge';
 import { formatInr } from '@/lib/commerce/format';
 import { formatDateTime, type listSharedFiles } from '@/lib/commerce/messaging';
-import type { Customer, Order, OrderStatus } from '@/lib/commerce/staff-types';
+import { getOrderTotal } from '@/lib/commerce/orders';
+import type { Customer, Order } from '@/lib/commerce/staff-types';
 import { FileRow } from './attachment';
 import { Avatar } from './avatar';
 
-const statusLabels: Record<OrderStatus, string> = { new: 'New', confirmed: 'Confirmed', packed: 'Packed', shipped: 'Shipped', delivered: 'Delivered', cancelled: 'Cancelled' };
-
 function OrderCard({ order }: { order: Order }) {
-  return <div className="inbox-order">
-    <div className="inbox-row"><b>{order.number}</b><span className="inbox-order-status">{statusLabels[order.status]}</span></div>
+  return <Link href={`/orders/${order.id}`} className="inbox-order">
+    <div className="inbox-row"><b>{order.number}</b><OrderStatusBadge status={order.status} /></div>
     <time dateTime={order.placedAt} suppressHydrationWarning>{formatDateTime(order.placedAt)}</time>
     {order.items.map(item => <p key={`${item.code}-${item.variant ?? ''}`}>{item.quantity} × {item.name}{item.variant && ` (${item.variant})`}</p>)}
-    <strong>{formatInr(order.items.reduce((total, item) => total + item.priceInr * item.quantity, 0))}</strong>
-  </div>;
+    <strong>{formatInr(getOrderTotal(order))}</strong>
+  </Link>;
 }
 
 export function CustomerPanel({ customer, orders, currentOrder, files }: { customer: Customer; orders: Order[]; currentOrder?: Order; files: ReturnType<typeof listSharedFiles> }) {

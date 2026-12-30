@@ -1,7 +1,7 @@
 import 'server-only';
 
 import { buildMockInbox, mockCustomers, mockTemplates } from './mock/inbox';
-import type { Conversation, ConversationSummary, MessageTemplate } from './staff-types';
+import type { Conversation, ConversationSummary, MessageTemplate, StaffOrder } from './staff-types';
 
 function readConversations(): Conversation[] {
   const { conversations, orders } = buildMockInbox(Date.now());
@@ -24,6 +24,20 @@ export async function listConversations(): Promise<ConversationSummary[]> {
 
 export async function getConversation(id: string): Promise<Conversation | null> {
   return readConversations().find(conversation => conversation.id === id) ?? null;
+}
+
+/** Newest first. */
+export async function listOrders(): Promise<StaffOrder[]> {
+  const { orders, conversations } = buildMockInbox(Date.now());
+  return orders.map(order => ({
+    ...order,
+    customer: mockCustomers.find(customer => customer.id === order.customerId)!,
+    conversationId: conversations.find(conversation => conversation.customerId === order.customerId)?.id ?? null,
+  })).sort((a, b) => b.placedAt.localeCompare(a.placedAt));
+}
+
+export async function getOrder(id: string): Promise<StaffOrder | null> {
+  return (await listOrders()).find(order => order.id === id) ?? null;
 }
 
 export async function listMessageTemplates(): Promise<MessageTemplate[]> {
