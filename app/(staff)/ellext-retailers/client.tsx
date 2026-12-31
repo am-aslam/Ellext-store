@@ -29,7 +29,7 @@ export default function EllextRetailersClient() {
   useEffect(() => {
     let active = true;
     const controller = new AbortController();
-    const timeout = window.setTimeout(() => controller.abort(), 20000);
+    const timeout = window.setTimeout(() => controller.abort(), 10000);
     setLoading(true);
     setLoadError('');
     // Show this browser's saved copy at once; the page stays locked until the server answers.
@@ -67,7 +67,7 @@ export default function EllextRetailersClient() {
     }).catch(error => {
       if (!active) return;
       showSavedCopy();
-      setLoadError(error instanceof Error ? `Shared data could not be loaded: ${error.name === 'AbortError' ? 'the server did not respond within 20 seconds.' : error.message} Showing validated browser cache only.` : 'Shared data could not be loaded. Showing validated browser cache only.');
+      setLoadError(error instanceof Error ? `Shared data could not be loaded: ${error.name === 'AbortError' ? 'the server did not respond within 10 seconds.' : error.message} Showing validated browser cache only.` : 'Shared data could not be loaded. Showing validated browser cache only.');
     }).finally(() => { window.clearTimeout(timeout); if (active) setLoading(false); });
     return () => { active = false; window.clearTimeout(timeout); };
   }, [reload]);

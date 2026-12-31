@@ -88,6 +88,7 @@ button{color:inherit;font:inherit;border:0;cursor:pointer}
 .app-main>*{flex:none}
 /* Waiting for data: locked while the saved copy shows; "Loading…" only when there is nothing to show yet */
 .app-main[aria-busy=true]>*,html[data-saving] :is(.app-main>*,.auth-card){pointer-events:none}
+.app-main[aria-busy=true]:not([data-wait=true]):after{content:'Updating… you can edit in a moment.';position:fixed;z-index:60;left:50%;bottom:28px;transform:translateX(-50%);padding:10px 18px;border-radius:999px;background:#1d2b2b;color:#fff;font-size:14px;white-space:nowrap}
 .app-main[data-wait=true]>:not(.app-header,.toast),.app-main[data-wait=true] .growth-status{visibility:hidden}
 .app-main[data-wait=true]>.app-header{order:-2}
 .app-main[data-wait=true]:after{content:'Loading…';order:-1;padding:0 6px;color:var(--quiet);font-size:15px}
