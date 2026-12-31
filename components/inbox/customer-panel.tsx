@@ -16,11 +16,11 @@ function OrderCard({ order }: { order: Order }) {
   </Link>;
 }
 
-export function CustomerPanel({ customer, orders, currentOrder, files }: { customer: Customer; orders: Order[]; currentOrder?: Order; files: ReturnType<typeof listSharedFiles> }) {
-  const pastOrders = orders.filter(order => order !== currentOrder);
+export function CustomerPanel({ customer, orders, currentOrder, files }: { customer: Customer; orders: Order[] | null; currentOrder?: Order; files: ReturnType<typeof listSharedFiles> }) {
+  const pastOrders = (orders ?? []).filter(order => order !== currentOrder);
   return <aside className="inbox-customer" id="inbox-customer" aria-label="Customer and orders">
     <div className="inbox-profile"><Avatar customer={customer} large /><h3>{customer.name}</h3><p>{customer.phone}</p></div>
-    <section><h4>Current order</h4>{currentOrder ? <OrderCard order={currentOrder} /> : <p>No current order.</p>}</section>
+    <section><h4>Current order</h4>{currentOrder ? <OrderCard order={currentOrder} /> : <p>{orders ? 'No current order.' : 'Orders could not be loaded.'}</p>}</section>
     {pastOrders.length > 0 && <section><h4>Past orders</h4>{pastOrders.map(order => <OrderCard key={order.id} order={order} />)}</section>}
     <section><h4>Delivery address</h4><p>{customer.address ?? 'Not added yet'}</p></section>
     <section><h4>Shared files</h4>{files.length ? <ul className="inbox-files">{files.map(file => <li key={file.id}><FileRow file={file.attachment} detail={formatDateTime(file.sentAt)} /></li>)}</ul> : <p>No files shared yet.</p>}</section>

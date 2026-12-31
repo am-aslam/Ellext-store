@@ -11,7 +11,7 @@ type Props = { params: { slug: string } };
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const product = await getShopProduct(params.slug);
-  return product ? { title: `${product.name} — EllextStore`, description: product.description } : { title: 'Product not found — EllextStore' };
+  return product ? { title: `${product.name} — EllextStore`, description: product.description, openGraph: { title: product.name, description: product.description, images: product.images.slice(0, 1) } } : { title: 'Product not found — EllextStore' };
 }
 
 export default async function ProductPage({ params }: Props) {

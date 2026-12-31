@@ -1,0 +1,163 @@
+const assert = require('node:assert/strict');
+const { randomUUID } = require('node:crypto');
+const fs = require('node:fs');
+const Module = require('node:module');
+const path = require('node:path');
+const { test, beforeEach, afterEach } = require('node:test');
+const ts = require('typescript');
+
+const root = path.resolve(__dirname, '..');
+function load(relativePath, mocks = {}) {
+  const filename = path.join(root, relativePath);
+  const loaded = new Module(filename, module);
+  const originalRequire = Module.createRequire(filename);
+  loaded.require = specifier => {
+    if (Object.hasOwn(mocks, specifier)) return mocks[specifier];
+    if (specifier === 'server-only') return {};
+    if (specifier.startsWith('@/')) return load(`${specifier.slice(2)}.ts`, mocks);
+    return specifier.startsWith('.') ? load(path.relative(root, path.resolve(path.dirname(filename), `${specifier}.ts`)), mocks) : originalRequire(specifier);
+  };
+  loaded._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText, filename);
+  return loaded.exports;
+}
+
+const PHONE = '919800000001';
+const user = { id: 'staff-1', name: 'Staff', email: 'staff@example.invalid', role: 'admin' };
+let rows, down, currentUser, logs, beforeUpdate;
+
+/** A small in-memory stand-in for the Supabase client. The real table rules are tested in whatsapp-inbox-db.test.cjs. */
+function from(name) {
+  const filters = [];
+  let action = 'read', values, single = false, countOnly = false, newestFirst = false;
+  const run = () => {
+    if (down) return { data: null, count: null, error: { code: '42P01', message: PHONE } };
+    if (action === 'insert') {
+      if (rows.shop_orders.some(row => row.message_id === values.message_id && row.status !== 'cancelled')) return { data: null, error: { code: '23505' } };
+      const row = { id: randomUUID(), number: 1001 + rows.shop_orders.length, status: 'new', courier: null, tracking_id: null, opened_at: null, created_at: '2026-12-31T10:00:00Z', ...values };
+      rows.shop_orders.push(row);
+      return { data: row, error: null };
+    }
+    if (action === 'update') beforeUpdate?.();
+    const found = rows[name].filter(row => filters.every(filter => filter(row)));
+    if (action === 'update') found.forEach(row => Object.assign(row, values));
+    if (countOnly) return { data: null, count: found.length, error: null };
+    if (newestFirst) found.reverse();
+    return { data: single ? found[0] ?? null : found, error: null };
+  };
+  const chain = {
+    select: (_columns, options) => { countOnly = Boolean(options?.head); return chain; },
+    insert: next => { action = 'insert'; values = next; return chain; },
+    update: next => { action = 'update'; values = next; return chain; },
+    eq: (key, value) => { filters.push(row => row[key] === value); return chain; },
+    neq: (key, value) => { filters.push(row => row[key] !== value); return chain; },
+    is: (key, value) => { filters.push(row => row[key] === value); return chain; },
+    order: () => { newestFirst = true; return chain; }, limit: () => chain,
+    single: () => { single = true; return chain; }, maybeSingle: () => { single = true; return chain; },
+    then: (resolve, reject) => Promise.resolve().then(run).then(resolve, reject),
+  };
+  return chain;
+}
+const mocks = { 'next/server': { NextResponse: Response }, '@/lib/auth': { getSupabaseAdmin: () => ({ from }), getCurrentUser: async () => currentUser } };
+const create = load('app/api/orders/route.ts', mocks);
+const change = load('app/api/orders/[id]/route.ts', mocks);
+const track = load('app/api/shop/track/route.ts', mocks);
+const data = load('lib/commerce/order-data.ts', mocks);
+const { buildWhatsAppOrderUrl } = load('lib/commerce/whatsapp.ts');
+
+const request = (body, method = 'POST') => new Request('https://example.invalid', { method, body: JSON.stringify(body) });
+const answer = async response => [response.status, await response.json()];
+const orderText = (code = 'ELX-R001', variant = 'Size 7') => new URL(buildWhatsAppOrderUrl('919800000000', { name: 'Solitaire Ring', code, priceInr: 1 }, { name: 'Fake', phone: PHONE, address: 'Fake street' }, '', variant)).searchParams.get('text');
+const message = (extra = {}) => { const row = { id: randomUUID(), conversation_id: randomUUID(), direction: 'in', body: orderText(), ...extra }; rows.wa_messages.push(row); return row.id; };
+const form = (messageId, extra = {}) => ({ messageId, name: 'Fake', phone: '+91 98000 00001', address: 'Fake street', variant: 'Size 7', quantity: 2, priceInr: 1299, paid: true, ...extra });
+const send = body => create.POST(request(body)).then(answer);
+const patch = (id, body) => change.PATCH(request(body, 'PATCH'), { params: { id } }).then(answer);
+const find = body => track.POST(request(body)).then(answer);
+const newOrder = async () => (await send(form(message())))[1].id;
+const shipping = { status: 'shipped', courier: 'bluedart', trackingId: 'bd 1234567' };
+
+const originalError = console.error;
+beforeEach(() => { rows = { shop_orders: [], wa_messages: [] }; down = false; currentUser = user; logs = []; beforeUpdate = null; console.error = (...args) => logs.push(args.join(' ')); });
+afterEach(() => { console.error = originalError; });
+
+test('signed-out visitors cannot create or change orders', async () => {
+  const id = await newOrder();
+  currentUser = null;
+  assert.equal((await send(form(message())))[0], 401);
+  assert.equal((await patch(id, { status: 'confirmed' }))[0], 401);
+  assert.deepEqual([rows.shop_orders.length, rows.shop_orders[0].status], [1, 'new']);
+});
+
+test('staff create one order from a customer message, with the product taken from the shop', async () => {
+  const messageId = message();
+  const [status, first] = await send(form(messageId, { productName: 'Fake product' }));
+  assert.deepEqual([status, first.number], [200, 'ELX-1001']);
+  assert.deepEqual(await send(form(messageId)), [200, first], 'pressing twice returns the same order');
+  const [row] = rows.shop_orders;
+  assert.equal(rows.shop_orders.length, 1);
+  assert.deepEqual(row.items, [{ name: 'Solitaire Ring', code: 'ELX-R001', variant: 'Size 7', priceInr: 1299, quantity: 2 }]);
+  assert.deepEqual([row.customer_phone, row.staff_name, row.conversation_id, row.history[0].status], [PHONE, 'Staff', rows.wa_messages[0].conversation_id, 'new']);
+  await patch(first.id, { status: 'cancelled' });
+  assert.equal((await send(form(messageId)))[1].number, 'ELX-1002', 'a cancelled order can be created again');
+});
+
+test('an order needs a real order message, a payment and complete details', async () => {
+  const messageId = message();
+  for (const bad of [{ paid: false }, { paid: 'yes' }, { name: ' ' }, { address: '' }, { phone: '123' }, { quantity: 0 }, { quantity: 1.5 }, { quantity: '2' }, { priceInr: 0 }, { priceInr: -5 }, { messageId: 'x' }, { variant: 'Size 99' }, { variant: null }]) assert.equal((await send(form(messageId, bad)))[0], 400, JSON.stringify(bad));
+  for (const wrong of [message({ body: 'Hi' }), message({ direction: 'out' }), message({ body: orderText('ELX-UNKNOWN') }), randomUUID()]) assert.equal((await send(form(wrong)))[0], 404);
+  assert.deepEqual(rows.shop_orders, []);
+});
+
+test('orders move one step at a time, and shipping needs a courier and tracking ID', async () => {
+  const id = await newOrder();
+  assert.equal((await patch(id, { status: 'packed' }))[0], 409);
+  assert.equal((await patch(id, { courier: 'dtdc', trackingId: 'D1234567' }))[0], 409, 'no tracking ID before shipping');
+  for (const status of ['confirmed', 'packed']) assert.equal((await patch(id, { status }))[0], 200);
+  for (const bad of [{ status: 'shipped' }, { ...shipping, courier: 'other' }, { ...shipping, courier: 'toString' }, { ...shipping, trackingId: '<b>' }, { status: 'unknown' }]) assert.equal((await patch(id, bad))[0], 400);
+  assert.equal((await patch(id, shipping))[0], 200);
+  assert.equal((await patch(id, { courier: 'dtdc', trackingId: 'D1234567' }))[0], 200, 'a typing mistake can be corrected');
+  assert.equal((await patch(id, { status: 'cancelled' }))[0], 409);
+  assert.equal((await patch(id, { status: 'delivered' }))[0], 200);
+  const order = await data.getOrder(id);
+  assert.deepEqual([order.status, order.courier, order.trackingId], ['delivered', 'dtdc', 'D1234567']);
+  assert.deepEqual(order.history.map(event => event.status), ['new', 'confirmed', 'packed', 'shipped', 'delivered']);
+  assert.equal((await patch(randomUUID(), { status: 'confirmed' }))[0], 404);
+});
+
+test('two staff changing an order together cannot overwrite each other', async () => {
+  const id = await newOrder();
+  beforeUpdate = () => { rows.shop_orders[0].status = 'cancelled'; };
+  assert.equal((await patch(id, { status: 'confirmed' }))[0], 409);
+  assert.equal(rows.shop_orders[0].history.length, 1);
+});
+
+test('the new order count drops when any staff member opens the order', async () => {
+  const id = await newOrder();
+  await newOrder();
+  assert.equal(await data.countNewOrders(), 2);
+  assert.equal((await patch(id, { opened: true }))[0], 200);
+  assert.equal(await data.countNewOrders(), 1);
+  assert.deepEqual([(await data.getOrder(id)).opened, rows.shop_orders[0].status], [true, 'new']);
+});
+
+test('customers track an order with its number and phone, and see no private details', async () => {
+  const id = await newOrder();
+  for (const step of [{ status: 'confirmed' }, { status: 'packed' }, shipping]) await patch(id, step);
+  currentUser = null;
+  for (const number of ['ELX-1001', 'elx1001', ' 1001 ']) assert.equal((await find({ number, phone: '9800000001' }))[0], 200, number);
+  const [, order] = await find({ number: 'ELX-1001', phone: '+91 98000 00001' });
+  assert.deepEqual([order.status, order.steps.map(step => step.label), order.courier.name, order.courier.trackingId], ['Shipped', ['New', 'Confirmed', 'Packed', 'Shipped'], 'Blue Dart', 'BD1234567']);
+  assert.deepEqual(Object.keys(order).sort(), ['courier', 'number', 'status', 'steps']);
+  for (const secret of ['Fake street', PHONE, '1299', 'Staff', id]) assert.ok(!JSON.stringify(order).includes(secret), secret);
+  assert.deepEqual(await find({ number: 'ELX-1001', phone: '9800000002' }), await find({ number: 'ELX-9999', phone: '9800000001' }), 'both wrong answers look the same');
+  for (const bad of [{}, { number: 'ELX-1001' }, { number: 'ELX-1001', phone: '1' }, { number: '1 or 1=1', phone: PHONE }]) assert.equal((await find(bad))[0], 400);
+});
+
+test('database problems give a clear answer, and customer details are never logged', async () => {
+  const messageId = message();
+  down = true;
+  assert.equal((await send(form(messageId)))[0], 503);
+  assert.equal((await patch(randomUUID(), { status: 'confirmed' }))[0], 503);
+  assert.equal((await find({ number: '1001', phone: PHONE }))[0], 503);
+  assert.equal(logs.length, 3);
+  assert.ok(logs.every(line => !line.includes(PHONE)));
+});

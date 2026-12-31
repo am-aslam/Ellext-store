@@ -4,24 +4,22 @@ import Link from 'next/link';
 import { ArrowLeft, Search, UserRound } from 'lucide-react';
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { findCurrentOrder, formatDay, formatTime, formatTimeLeft, getReplyWindow, listSharedFiles, searchMessages, splitMatches } from '@/lib/commerce/messaging';
-import { applyOrderChanges } from '@/lib/commerce/orders';
-import { useOrderChanges } from '@/components/orders/order-changes';
-import type { Conversation } from '@/lib/commerce/staff-types';
+import type { Conversation, Message } from '@/lib/commerce/staff-types';
 import { MessageAttachment } from './attachment';
 import { Avatar } from './avatar';
 import { CustomerPanel } from './customer-panel';
 import { useInbox } from './inbox-shell';
 import { MessageStatus } from './message-status';
+import { OrderRequestCard } from './order-request';
 import { ReplyBox } from './reply-box';
 
 export function ChatThread({ conversation }: { conversation: Conversation }) {
   const { id, customer, lastCustomerMessageAt } = conversation;
-  const orderChanges = useOrderChanges();
-  const orders = conversation.orders.map(order => applyOrderChanges(order, orderChanges));
+  const { orders } = conversation;
   const { now, refresh, outbox, sendReply, retryReply, removeReply } = useInbox();
   // Once the server has a reply, its version is the right one.
   const waiting = (outbox[id] ?? []).filter(reply => !conversation.messages.some(message => message.id === reply.id));
-  const messages = [...conversation.messages, ...waiting.map(({ id: messageId, text, sentAt, status }) => ({ id: messageId, text, sentAt, status, direction: 'out' as const }))];
+  const messages: Message[] = [...conversation.messages, ...waiting.map(({ id: messageId, text, sentAt, status }) => ({ id: messageId, text, sentAt, status, direction: 'out' as const }))];
   const [showDetails, setShowDetails] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
   const [search, setSearch] = useState('');
@@ -29,7 +27,7 @@ export function ChatThread({ conversation }: { conversation: Conversation }) {
   const query = search.trim();
   const visible = searchMessages(messages, query);
   const replyWindow = getReplyWindow(lastCustomerMessageAt, now);
-  const currentOrder = findCurrentOrder(orders);
+  const currentOrder = findCurrentOrder(orders ?? []);
 
   const newestId = messages[messages.length - 1]?.id;
   const newestIncomingId = messages.findLast(message => message.direction === 'in')?.id;
@@ -77,9 +75,10 @@ export function ChatThread({ conversation }: { conversation: Conversation }) {
                 <span className="visually-hidden">{message.direction === 'in' ? customer.name : 'You'}: </span>
                 {message.attachment && <MessageAttachment attachment={message.attachment} />}
                 {message.text && <p>{splitMatches(message.text, query).map((part, position) => position % 2 ? <mark key={position}>{part}</mark> : part)}</p>}
+                {!unsent && <small>{message.staffName && `${message.staffName} · `}<time dateTime={message.sentAt} suppressHydrationWarning>{formatTime(message.sentAt)}</time>{message.status && <MessageStatus status={message.status} />}</small>}
               </div>
-              {unsent ? <div className="inbox-unsent" role="alert"><span>{unsent.error}</span><button type="button" onClick={() => retryReply(id, unsent)}>Try again</button>{unsent.canRemove && <button type="button" onClick={() => removeReply(id, unsent.id)}>Remove</button>}</div>
-                : <small>{message.staffName && `${message.staffName} · `}<time dateTime={message.sentAt} suppressHydrationWarning>{formatTime(message.sentAt)}</time>{message.status && <MessageStatus status={message.status} />}</small>}
+              {message.orderRequest && <OrderRequestCard conversationId={id} messageId={message.id} request={message.orderRequest} order={orders?.find(order => order.messageId === message.id && order.status !== 'cancelled')} canCreate={orders !== null} />}
+              {unsent && <div className="inbox-unsent" role="alert"><span>{unsent.error}</span><button type="button" onClick={() => retryReply(id, unsent)}>Try again</button>{unsent.canRemove && <button type="button" onClick={() => removeReply(id, unsent.id)}>Remove</button>}</div>}
             </div>
           </Fragment>;
         })}

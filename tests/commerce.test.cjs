@@ -34,17 +34,26 @@ function load(file, mocks) {
 }
 
 const shop = load(path.join(root, 'lib/commerce/shop-data.ts'));
-const { buildWhatsAppOrderUrl } = load(path.join(root, 'lib/commerce/whatsapp.ts'));
+const { buildWhatsAppOrderUrl, cleanPhone, readOrderMessage } = load(path.join(root, 'lib/commerce/whatsapp.ts'));
 const search = params => shop.listShopProducts(shop.parseShopQuery(params));
 
-test('WhatsApp link carries the product name, code and chosen option', () => {
-  const url = new URL(buildWhatsAppOrderUrl('+91 98000-00000', { name: 'Ring & Co #1', code: 'ELX-1' }, 'Size 7'));
+const asha = { name: 'Fake Asha', phone: '+91 98000 00001', address: '12 Sample Street\nKochi 000001' };
+const ring = { name: 'Ring & Co #1', code: 'ELX-1', priceInr: 1299 };
+
+test('the WhatsApp order carries the product and delivery details, and staff can read them back', () => {
+  const url = new URL(buildWhatsAppOrderUrl('+91 98000-00000', ring, asha, 'https://shop.invalid/shop/ring', 'Size 7'));
   assert.equal(url.origin + url.pathname, 'https://wa.me/919800000000');
-  assert.equal(url.searchParams.get('text'), 'Hello, I would like to order:\nRing & Co #1\nCode: ELX-1\nOption: Size 7');
+  const text = url.searchParams.get('text');
+  assert.equal(text, 'Hello, I would like to order:\n\nProduct: Ring & Co #1\nCode: ELX-1\nOption: Size 7\nPrice: ₹1,299\nhttps://shop.invalid/shop/ring\n\nName: Fake Asha\nPhone: +91 98000 00001\nAddress: 12 Sample Street, Kochi 000001');
+  assert.deepEqual(readOrderMessage(text), { code: 'ELX-1', variant: 'Size 7', name: 'Fake Asha', phone: '+91 98000 00001', address: '12 Sample Street, Kochi 000001' });
+  const sneaky = new URL(buildWhatsAppOrderUrl('919800000000', ring, { ...asha, name: 'A\nCode: ELX-9' }, 'https://shop.invalid')).searchParams.get('text');
+  assert.equal(readOrderMessage(sneaky).code, 'ELX-1');
+  for (const other of ['', 'Hi', 'Code: ELX-1', 'Hello, I would like to order:\na ring']) assert.equal(readOrderMessage(other), null);
 });
 
-test('WhatsApp link is refused for a missing or invalid number', () => {
-  for (const number of [undefined, '', '12345', '09800000000', 'not-a-number']) assert.equal(buildWhatsAppOrderUrl(number, { name: 'A', code: 'B' }), null);
+test('no order link without a full business number, and phone numbers are checked', () => {
+  for (const number of [undefined, '', '12345', '09800000000', 'not-a-number']) assert.equal(buildWhatsAppOrderUrl(number, ring, asha, ''), null);
+  assert.deepEqual(['+91 98000-00001', '9800000001', '12345', 'phone', '1234567890123456'].map(cleanPhone), ['919800000001', '9800000001', null, null, null]);
 });
 
 test('shop search, filters and sort work together', async () => {
@@ -72,7 +81,7 @@ test('mock products are consistent and expose no private fields', async () => {
 test('shop code can never reach staff data, existing products or auth', () => {
   const walk = directory => fs.readdirSync(directory, { withFileTypes: true }).flatMap(entry => entry.isDirectory() ? walk(path.join(directory, entry.name)) : [path.join(directory, entry.name)]);
   const queue = [...walk(path.join(root, 'app/shop')), ...walk(path.join(root, 'components/shop'))];
-  const allowed = /^(app\/shop\/|components\/shop\/|components\/(brand-logo|loading-animation)\.tsx$|lib\/commerce\/(types|shop-data|format|whatsapp|mock\/shop)\.ts$)/;
+  const allowed = /^(app\/shop\/|components\/shop\/|components\/brand-logo\.tsx$|lib\/commerce\/(types|shop-data|format|whatsapp|mock\/shop)\.ts$)/;
   const seen = new Set();
   while (queue.length) {
     const file = queue.pop();
@@ -81,13 +90,19 @@ test('shop code can never reach staff data, existing products or auth', () => {
     const relative = path.relative(root, file).split(path.sep).join('/');
     assert.match(relative, allowed, `Shop code must not import ${relative}`);
     const source = fs.readFileSync(file, 'utf8');
-    assert.doesNotMatch(source, /\/api\//, `${relative} must not call staff APIs`);
+    assert.doesNotMatch(source, /\/api\/(?!shop\/)/, `${relative} must not call staff APIs`);
     for (const { fileName } of ts.preProcessFile(source).importedFiles) { const local = resolveLocal(fileName, file); if (local) queue.push(local); }
   }
   assert.ok(seen.size > 10);
 });
 
-const staff = load(path.join(root, 'lib/commerce/staff-data.ts'), { '@/lib/whatsapp-inbox': {} });
+const order = (id, number, name, phone, status, code, itemName, priceInr, quantity = 1) => ({ id, number, status, customer: { id, name, phone }, trackingId: status === 'shipped' ? 'BD1234567' : null, items: [{ name: itemName, code, priceInr, quantity }] });
+const orders = [
+  order('o3', 'ELX-1003', 'Fake Asha', '+910000000001', 'new', 'ELX-R001', 'Solitaire Ring', 1299),
+  order('o2', 'ELX-1002', 'Fake Joseph', '+910000000004', 'packed', 'ELX-E001', 'Petal Earrings', 899, 2),
+  order('o1', 'ELX-1001', 'Fake Farhan', '+910000000002', 'shipped', 'ELX-B001', 'Classic Bangle', 1850),
+  order('o0', 'ELX-1000', 'Fake Asha', '+910000000001', 'delivered', 'ELX-C001', 'Pearl Drop Chain', 2199),
+];
 const messaging = load(path.join(root, 'lib/commerce/messaging.ts'));
 const HOUR = 60 * 60 * 1000;
 
@@ -102,23 +117,29 @@ test('reply window closes exactly 24 hours after the customer’s last message',
   assert.deepEqual([1, 59 * 60_000, HOUR, 23.5 * HOUR].map(messaging.formatTimeLeft), ['1m left', '59m left', '1h 0m left', '23h 30m left']);
 });
 
+test('only new customer messages raise an alert', () => {
+  const chat = (id, unread, minute) => ({ id, unread, lastCustomerMessageAt: `2026-12-30T10:0${minute}:00.000Z` });
+  const fresh = (before, after) => messaging.findNewChats(before, after).map(item => item.id);
+  assert.deepEqual(fresh([], [chat('a', 1, 0)]), ['a']);
+  assert.deepEqual(fresh([chat('a', 1, 0)], [chat('a', 2, 1)]), ['a']);
+  assert.deepEqual(fresh([chat('a', 3, 0)], [chat('a', 1, 1)]), ['a'], 'read, then written to again between checks');
+  assert.deepEqual(fresh([chat('a', 1, 0), chat('b', 2, 0)], [chat('a', 1, 0)]), [], 'unchanged or read');
+  assert.deepEqual(fresh([chat('a', 3, 0)], [chat('a', 1, 0)]), [], 'partly read');
+});
+
 const chats = [['c1', 2, 1], ['c2', 0, 23], ['c3', 1, 30], ['c4', 0, 96]].map(([id, unread, hoursAgo]) => ({ id, unread, lastCustomerMessageAt: new Date(Date.now() - hoursAgo * HOUR).toISOString() }));
 // The real functions are tested in whatsapp-inbox.test.cjs.
-const inbox = { listConversations: async () => chats, getConversation: async id => chats.find(chat => chat.id === id) ?? null };
-
-test('demo orders use real shop product names', async () => {
-  const products = new Map((await search({})).map(item => [item.code, item.name]));
-  for (const { items } of await staff.listOrders()) for (const item of items) assert.equal(products.get(item.code), item.name);
-});
+const inbox = { listConversations: async () => chats, getConversation: async id => chats.find(chat => chat.id === id) ?? null, listOrders: async () => orders, getOrder: async id => orders.find(item => item.id === id) ?? null };
 
 function loadStaffPage(section, file, user, data = {}) {
   const calls = [];
   const stop = kind => target => { throw new Error(`${kind}:${target ?? ''}`); };
-  const read = name => async (...args) => { calls.push(name); return (data[name] ?? inbox[name] ?? staff[name])(...args); };
-  const component = load(path.join(root, 'app', section, file), {
+  const read = name => async (...args) => { calls.push(name); return (data[name] ?? inbox[name])(...args); };
+  const component = load(path.join(root, 'app/(staff)', section, file), {
     '@/lib/auth': { getCurrentUser: async () => user },
     'next/navigation': { redirect: stop('redirect'), notFound: stop('notFound') },
-    '@/lib/commerce/staff-data': Object.fromEntries(['listConversations', 'getConversation', 'listOrders', 'getOrder'].map(name => [name, read(name)])),
+    '@/lib/commerce/staff-data': Object.fromEntries(['listConversations', 'getConversation'].map(name => [name, read(name)])),
+    '@/lib/commerce/order-data': Object.fromEntries(['listOrders', 'getOrder'].map(name => [name, read(name)])),
     '@/components/inbox/inbox-shell': { InboxShell: () => null },
     '@/components/inbox/chat-thread': { ChatThread: () => null },
     '@/components/orders/orders-shell': { OrdersShell: () => null },
@@ -130,7 +151,7 @@ function loadStaffPage(section, file, user, data = {}) {
 test('every inbox and orders entry point sends signed-out visitors to sign-in before reading data', async () => {
   const files = ['layout.tsx', 'page.tsx', '[id]/page.tsx'];
   for (const section of ['inbox', 'orders']) {
-    const found = fs.readdirSync(path.join(root, 'app', section), { recursive: true }).map(file => file.split(path.sep).join('/')).filter(file => /(^|\/)(page|layout|route)\.tsx?$/.test(file));
+    const found = fs.readdirSync(path.join(root, 'app/(staff)', section), { recursive: true }).map(file => file.split(path.sep).join('/')).filter(file => /(^|\/)(page|layout|route)\.tsx?$/.test(file));
     assert.deepEqual(found.sort(), [...files].sort(), `add new ${section} routes to this test`);
     for (const file of files) {
       const { component, calls } = loadStaffPage(section, file, null);
@@ -189,9 +210,9 @@ test('chat search matches text and file names, and treats symbols as plain text'
 });
 
 test('current order skips finished orders, and shared files skip voice notes', async () => {
-  const orders = (await staff.listOrders()).filter(order => order.customerId === 'cu1');
-  assert.equal(messaging.findCurrentOrder(orders).number, 'ELX-1003');
-  assert.equal(messaging.findCurrentOrder(orders.map(order => ({ ...order, status: 'cancelled' }))), undefined);
+  const own = orders.filter(item => item.customer.name === 'Fake Asha');
+  assert.equal(messaging.findCurrentOrder(own).number, 'ELX-1003');
+  assert.equal(messaging.findCurrentOrder(own.map(order => ({ ...order, status: 'cancelled' }))), undefined);
   const messages = [{ kind: 'image', name: 'chain.jpg' }, { kind: 'voice', seconds: 3 }, undefined, { kind: 'file', name: 'care.pdf' }].map((attachment, index) => ({ id: String(index), sentAt: '', attachment }));
   assert.deepEqual(messaging.listSharedFiles(messages).map(file => file.attachment.name), ['care.pdf', 'chain.jpg']);
   assert.deepEqual([{ text: 'Hi' }, { text: '', attachment: { kind: 'voice', seconds: 3 } }, { text: '', attachment: { kind: 'file', name: 'a.pdf', sizeKb: 1 } }].map(messaging.getMessagePreview), ['Hi', 'Voice note', 'a.pdf']);
@@ -205,46 +226,22 @@ test('orders move one step at a time and can be cancelled only before shipping',
   assert.deepEqual(allowed, ['new>confirmed', 'new>cancelled', 'confirmed>packed', 'confirmed>cancelled', 'packed>shipped', 'packed>cancelled', 'shipped>delivered']);
 });
 
-test('mock orders cover every status, with a valid history and matching products', async () => {
-  const orders = await staff.listOrders();
-  assert.deepEqual(new Set(orders.map(order => order.status)), new Set(orderRules.orderStatuses));
-  assert.deepEqual(orders.map(order => order.placedAt), orders.map(order => order.placedAt).sort().reverse());
-  const products = new Map((await search({})).map(item => [item.code, item.name]));
-  for (const { history, status, placedAt, items, customer, customerId, conversationId } of orders) {
-    assert.equal(customer.id, customerId);
-    assert.equal(conversationId, null, 'demo orders must not link to real chats');
-    assert.deepEqual([history[0].status, history[0].at, history[history.length - 1].status], ['new', placedAt, status]);
-    history.slice(1).forEach((event, index) => { assert.ok(orderRules.canChangeStatus(history[index].status, event.status)); assert.ok(event.at > history[index].at); });
-    for (const item of items) assert.equal(products.get(item.code), item.name);
-  }
-  assert.equal(await staff.getOrder('missing'), null);
-});
-
-test('status changes update a copy of the order and its history', async () => {
-  const order = await staff.getOrder('o3');
-  const event = { status: 'confirmed', at: '2026-12-30T10:00:00.000Z' };
-  const changed = orderRules.applyOrderChanges(order, { o3: [event] });
-  assert.deepEqual([changed.status, changed.history.length, changed.history[1]], ['confirmed', 2, event]);
-  assert.deepEqual([order.status, order.history.length], ['new', 1]);
-  assert.equal(orderRules.applyOrderChanges(order, { o1: [event] }), order);
-});
-
 test('order search and status filter work together', async () => {
-  const orders = await staff.listOrders();
-  const find = (query, status = '') => orderRules.filterOrders(orders, query, status).map(order => order.number);
-  assert.equal(find('').length, 6);
+  const find = (query, status = '') => orderRules.filterOrders(orders, query, status).map(item => item.number);
+  assert.equal(find('').length, 4);
   assert.deepEqual(find('elx-1002'), ['ELX-1002']);
-  assert.deepEqual(find('asha'), ['ELX-1003', 'ELX-0990']);
-  assert.deepEqual(find('+910000000002'), ['ELX-1001', 'ELX-1000']);
+  assert.deepEqual(find('asha'), ['ELX-1003', 'ELX-1000']);
+  assert.deepEqual(find('+910000000002'), ['ELX-1001']);
+  assert.deepEqual(find('bd1234567'), ['ELX-1001'], 'tracking ID');
   assert.deepEqual(find('petal joseph'), ['ELX-1002']);
-  assert.deepEqual(find('joseph', 'cancelled'), ['ELX-0995']);
   assert.deepEqual(find('asha', 'packed'), []);
-  assert.equal(orderRules.getOrderTotal(await staff.getOrder('o2')), 4297);
+  assert.equal(orderRules.getOrderTotal(orders[1]), 1798);
+  assert.deepEqual([' bd 123 4567 ', 'abc', 'EE123456789IN', '<script>'].map(orderRules.cleanTrackingId), ['BD1234567', null, 'EE123456789IN', null]);
 });
 
 test('signed-in staff get the orders, and a failed list becomes an error state', async t => {
   const user = { id: 'u', email: 'a@example.invalid', name: 'A', role: 'admin' };
-  assert.equal((await loadStaffPage('orders', 'layout.tsx', user).component({ children: null })).props.orders.length, 6);
+  assert.equal((await loadStaffPage('orders', 'layout.tsx', user).component({ children: null })).props.orders.length, 4);
   assert.equal((await loadStaffPage('orders', '[id]/page.tsx', user).component({ params: { id: 'o1' } })).props.order.number, 'ELX-1001');
   await assert.rejects(loadStaffPage('orders', '[id]/page.tsx', user).component({ params: { id: 'nope' } }), /notFound/);
   t.mock.method(console, 'error', () => {});

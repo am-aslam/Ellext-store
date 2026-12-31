@@ -1,8 +1,10 @@
 import 'server-only';
 
 import { callInbox, inboxDatabase, inboxDatabaseError, isUuid } from '@/lib/whatsapp-inbox';
-import { buildMockOrders, mockCustomers } from './mock/inbox';
-import type { Conversation, ConversationSummary, Customer, MessageStatus, StaffOrder } from './staff-types';
+import { listOrders } from './order-data';
+import { getShopProductByCode } from './shop-data';
+import type { Conversation, ConversationSummary, Customer, MessageStatus, OrderRequest } from './staff-types';
+import { readOrderMessage } from './whatsapp';
 
 type CustomerRow = { id: string; name: string; phone: string | null };
 type ListRow = { id: string; customer_id: string; name: string; phone: string | null; last_customer_message_at: string | null; unread: number; last_direction: 'in' | 'out'; last_type: string; last_body: string; last_sent_at: string };
@@ -13,6 +15,14 @@ const SENDING_LIMIT_MS = 60_000;
 const iso = (value: string) => new Date(value).toISOString();
 const toCustomer = ({ id, name, phone }: CustomerRow): Customer => ({ id, name: name || (phone ? `+${phone}` : 'WhatsApp customer'), phone: phone ? `+${phone}` : 'Phone hidden by WhatsApp' });
 const toText = (type: string, body: string) => type === 'text' ? body : `Unsupported message (${type.replace(/_/g, ' ')})`;
+
+async function toOrderRequest({ direction, type, body }: MessageRow): Promise<OrderRequest | undefined> {
+  const message = direction === 'in' && type === 'text' ? readOrderMessage(body) : null;
+  const product = message && await getShopProductByCode(message.code);
+  if (!message || !product) return undefined;
+  const { name, phone, address, variant } = message;
+  return { name, phone, address, variant, product: { name: product.name, code: product.code, image: product.images[0], priceInr: product.priceInr, variants: product.variants?.map(item => item.label) } };
+}
 
 /** Staff data source. Callers must check getCurrentUser() first: these read with full database access. */
 export async function listConversations(): Promise<ConversationSummary[]> {
@@ -28,11 +38,13 @@ export async function listConversations(): Promise<ConversationSummary[]> {
 export async function getConversation(id: string): Promise<Conversation | null> {
   if (!isUuid(id)) return null;
   const database = inboxDatabase();
-  const [chat, messages] = await Promise.all([
+  const [chat, messages, orders] = await Promise.all([
     database.from('wa_conversations').select('id,last_customer_message_at,customer:wa_customers(id,name,phone)').eq('id', id).maybeSingle(),
     // shortcut: the newest 500 messages. Add "load older" when a chat gets longer.
     database.from('wa_messages').select('id,direction,type,body,sent_at,status,staff_name').eq('conversation_id', id)
       .order('sent_at', { ascending: false }).order('created_at', { ascending: false }).order('id', { ascending: false }).limit(500),
+    // The chat must still open when orders cannot be loaded.
+    listOrders(id).catch(error => { console.error('Unable to load chat orders.', error instanceof Error ? error.message : 'unknown'); return null; }),
   ]);
   if (chat.error) throw inboxDatabaseError('getConversation', chat.error.code);
   if (messages.error) throw inboxDatabaseError('getConversation', messages.error.code);
@@ -40,27 +52,14 @@ export async function getConversation(id: string): Promise<Conversation | null> 
   const now = Date.now();
   return {
     id,
-    customer: toCustomer(chat.data.customer as unknown as CustomerRow),
+    customer: { ...toCustomer(chat.data.customer as unknown as CustomerRow), address: orders?.[0]?.customer.address },
     lastCustomerMessageAt: chat.data.last_customer_message_at && iso(chat.data.last_customer_message_at),
-    messages: (messages.data as MessageRow[]).reverse().map(row => ({
+    messages: await Promise.all((messages.data as MessageRow[]).reverse().map(async row => ({
       id: row.id, direction: row.direction, text: toText(row.type, row.body), sentAt: iso(row.sent_at),
       ...(row.status && { status: row.status === 'sending' && now - Date.parse(row.sent_at) > SENDING_LIMIT_MS ? 'unconfirmed' : row.status }),
       ...(row.staff_name && { staffName: row.staff_name }),
-    })),
-    // Orders are still demo data, so none belong to a real customer yet.
-    orders: [],
+      orderRequest: await toOrderRequest(row),
+    }))),
+    orders,
   };
-}
-
-/** Demo data, newest first. */
-export async function listOrders(): Promise<StaffOrder[]> {
-  return buildMockOrders(Date.now()).map(order => ({
-    ...order,
-    customer: mockCustomers.find(customer => customer.id === order.customerId)!,
-    conversationId: null,
-  })).sort((a, b) => b.placedAt.localeCompare(a.placedAt));
-}
-
-export async function getOrder(id: string): Promise<StaffOrder | null> {
-  return (await listOrders()).find(order => order.id === id) ?? null;
 }

@@ -23,6 +23,11 @@ export async function getShopProduct(slug: string): Promise<ShopProduct | null> 
   return mockShopProducts.find(product => product.slug === slug) ?? null;
 }
 
+/** For staff: finds the product a customer named in an order message. */
+export async function getShopProductByCode(code: string): Promise<ShopProduct | null> {
+  return mockShopProducts.find(product => product.code === code) ?? null;
+}
+
 export function parseShopQuery(params: Record<string, string | string[] | undefined>): ShopQuery {
   const read = (key: string) => { const value = params[key]; return (Array.isArray(value) ? value[0] : value) ?? ''; };
   const sort = read('sort') as ShopSort;

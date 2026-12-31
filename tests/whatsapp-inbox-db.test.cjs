@@ -1,5 +1,5 @@
-// Tests 002_whatsapp_inbox.sql and 003_inbox_pings.sql. Set INBOX_TEST_DB_URL to the database of a throwaway local
-// Supabase that has Realtime running (`supabase start`); it drops the wa_ tables there.
+// Tests 002_whatsapp_inbox.sql, 003_inbox_pings.sql and 004_shop_orders.sql. Set INBOX_TEST_DB_URL to the database of a throwaway local
+// Supabase that has Realtime running (`supabase start`); it drops the wa_ and shop_orders tables there.
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const fs = require('node:fs');
@@ -14,7 +14,8 @@ else {
   const pool = new Pool({ connectionString: url });
   const migration = fs.readFileSync(path.join(__dirname, '../supabase/migrations/002_whatsapp_inbox.sql'), 'utf8');
   const pingMigration = fs.readFileSync(path.join(__dirname, '../supabase/migrations/003_inbox_pings.sql'), 'utf8');
-  const tables = ['wa_customers', 'wa_conversations', 'wa_messages'];
+  const orderMigration = fs.readFileSync(path.join(__dirname, '../supabase/migrations/004_shop_orders.sql'), 'utf8');
+  const tables = ['shop_orders', 'wa_customers', 'wa_conversations', 'wa_messages'];
   const HOUR = 3_600_000;
   const ago = ms => new Date(Date.now() - ms).toISOString();
   // Every call runs as the server's role, not as the database owner.
@@ -33,20 +34,21 @@ else {
   const status = (waId, value, messageId = null) => save([], [{ wa_message_id: waId, message_id: messageId, status: value, error_code: null }]);
 
   before(async () => {
-    await pool.query('DROP TABLE IF EXISTS public.wa_messages, public.wa_conversations, public.wa_customers CASCADE');
+    await pool.query('DROP TABLE IF EXISTS public.shop_orders, public.wa_messages, public.wa_conversations, public.wa_customers CASCADE');
     const old = await pool.query("SELECT oid::regprocedure AS name FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname LIKE 'wa\\_%'");
     for (const { name } of old.rows) await pool.query(`DROP FUNCTION ${name}`);
     await pool.query(migration);
     await pool.query('DROP POLICY IF EXISTS "Staff can listen to inbox pings" ON realtime.messages');
     await pool.query(pingMigration);
+    await pool.query(orderMigration);
   });
-  beforeEach(() => pool.query('TRUNCATE public.wa_customers CASCADE'));
+  beforeEach(() => pool.query('TRUNCATE public.wa_customers, public.shop_orders CASCADE'));
   after(() => pool.end());
 
   test('the public roles cannot read, change or call anything', async () => {
     await save([incoming()]);
     const { rows } = await pool.query("SELECT relname, relrowsecurity FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relname = ANY($1)", [tables]);
-    assert.equal(rows.length, 3);
+    assert.equal(rows.length, 4);
     assert.ok(rows.every(row => row.relrowsecurity));
     assert.equal((await pool.query('SELECT 1 FROM pg_policies WHERE tablename = ANY($1)', [tables])).rows.length, 0);
     const functions = (await pool.query("SELECT oid, proname FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname LIKE 'wa\\_%'")).rows;
@@ -198,6 +200,39 @@ else {
     assert.equal(await seenBy('authenticated', claims('admin'), 'other'), 0);
     assert.equal(await seenBy('anon', claims('admin')), 0);
     await assert.rejects(seenBy('authenticated', claims('admin'), 'staff-inbox', "INSERT INTO realtime.messages (topic, extension, event, payload, private) VALUES ('staff-inbox', 'broadcast', 'changed', '{}', true)"), { code: '42501' });
+  });
+
+  const createOrder = async (extra = {}) => {
+    const row = { message_id: null, conversation_id: null, customer_name: 'Fake', customer_phone: '919800000001', customer_address: 'Fake street', items: '[{}]', history: '[{}]', staff_id: 's', staff_name: 'Staff', ...extra };
+    const keys = Object.keys(row);
+    return (await server(`INSERT INTO public.shop_orders (${keys}) VALUES (${keys.map((_, index) => `$${index + 1}`)}) RETURNING *`, Object.values(row)))[0];
+  };
+
+  test('one message makes one order, unless the first was cancelled', async () => {
+    await save([incoming()]);
+    const [{ id: message_id, conversation_id }] = await server('SELECT id, conversation_id FROM public.wa_messages');
+    const results = await Promise.allSettled(Array.from({ length: 5 }, () => createOrder({ message_id, conversation_id })));
+    assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
+    assert.ok(results.every(result => result.status === 'fulfilled' || result.reason.code === '23505'));
+    await server("UPDATE public.shop_orders SET status = 'cancelled'");
+    const second = await createOrder({ message_id, conversation_id });
+    assert.ok(Number(second.number) > 1000);
+    assert.deepEqual([second.status, second.opened_at], ['new', null]);
+    await pool.query('DELETE FROM public.wa_customers');
+    assert.equal((await server('SELECT 1 FROM public.shop_orders WHERE message_id IS NULL')).length, 2, 'orders stay when a chat is removed');
+  });
+
+  test('orders cannot ship without tracking, be deleted by the server, or hold bad details', async () => {
+    const { id } = await createOrder();
+    const change = sql => server(`UPDATE public.shop_orders SET ${sql} WHERE id = $1`, [id]);
+    await assert.rejects(change("status = 'shipped'"), { code: '23514' });
+    await assert.rejects(change("courier = 'other'"), { code: '23514' });
+    await assert.rejects(change("tracking_id = '<b>'"), { code: '23514' });
+    await change("status = 'shipped', courier = 'dtdc', tracking_id = 'D12345678'");
+    await assert.rejects(server('DELETE FROM public.shop_orders'), { code: '42501' });
+    for (const bad of [{ customer_phone: '12' }, { items: '[]' }, { customer_name: '' }]) await assert.rejects(createOrder(bad), { code: '23514' });
+    const { rows } = await pool.query("SELECT count(*)::int AS pings FROM realtime.messages WHERE topic = 'staff-inbox'");
+    assert.ok(rows[0].pings >= 2, 'creating and changing an order sends a ping');
   });
 
   test('marking a chat read leaves newer messages unread', async () => {

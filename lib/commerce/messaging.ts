@@ -44,6 +44,16 @@ export function getMessagePreview({ text, attachment }: Pick<Message, 'text' | '
   return attachment.kind === 'image' ? 'Photo' : attachment.kind === 'voice' ? 'Voice note' : attachment.name;
 }
 
+export type UnreadChat = Pick<ConversationSummary, 'id' | 'unread' | 'lastCustomerMessageAt'>;
+/** Chats that got a customer message between two checks. Reading a chat never counts as new. */
+export function findNewChats(before: UnreadChat[], after: UnreadChat[]): UnreadChat[] {
+  const old = new Map(before.map(chat => [chat.id, chat]));
+  return after.filter(chat => {
+    const previous = old.get(chat.id);
+    return chat.unread > (previous?.unread ?? 0) || (chat.unread > 0 && (chat.lastCustomerMessageAt ?? '') > (previous?.lastCustomerMessageAt ?? ''));
+  });
+}
+
 export const inboxTabs = ['All', 'New', 'Closed'] as const;
 export type InboxTab = typeof inboxTabs[number];
 export function isInTab(conversation: Pick<ConversationSummary, 'unread' | 'lastCustomerMessageAt'>, tab: InboxTab, now: number): boolean {

@@ -1,3 +1,6 @@
+import type { Courier } from './orders';
+import type { OrderCustomer } from './whatsapp';
+
 // Staff-only shapes. Shop code must not import this file: it describes customer details.
 export type Customer = { id: string; name: string; phone: string; address?: string };
 
@@ -15,16 +18,24 @@ export type Message = {
   status?: MessageStatus;
   staffName?: string;
   attachment?: Attachment;
+  orderRequest?: OrderRequest;
 };
 
 export type OrderStatus = 'new' | 'confirmed' | 'packed' | 'shipped' | 'delivered' | 'cancelled';
 /** Name, code, variant and price are copied when the order is placed, so later product edits never change it. */
 export type OrderItem = { name: string; code: string; variant?: string; priceInr: number; quantity: number };
 export type OrderEvent = { status: OrderStatus; at: string };
-export type Order = { id: string; number: string; customerId: string; placedAt: string; status: OrderStatus; history: OrderEvent[]; items: OrderItem[] };
-export type StaffOrder = Order & { customer: Customer; conversationId: string | null };
-/** Status changes made in this tab, by order ID. */
-export type OrderChanges = Record<string, OrderEvent[]>;
+export type Order = {
+  id: string; number: string; placedAt: string; status: OrderStatus; history: OrderEvent[]; items: OrderItem[];
+  customer: Customer; conversationId: string | null; messageId: string | null;
+  courier: Courier | null; trackingId: string | null;
+  /** False until any staff member has opened it. */
+  opened: boolean;
+  /** Who created the order and confirmed the payment. */
+  staffName: string;
+};
+/** What a customer asked for in an order message from the shop, with the shop's own product details. */
+export type OrderRequest = OrderCustomer & { variant?: string; product: { name: string; code: string; image: string; priceInr: number; variants?: string[] } };
 
 export type ConversationSummary = {
   id: string;
@@ -33,4 +44,4 @@ export type ConversationSummary = {
   lastCustomerMessageAt: string | null;
   lastMessage: Pick<Message, 'text' | 'sentAt' | 'direction' | 'attachment'>;
 };
-export type Conversation = Pick<ConversationSummary, 'id' | 'customer' | 'lastCustomerMessageAt'> & { messages: Message[]; orders: Order[] };
+export type Conversation = Pick<ConversationSummary, 'id' | 'customer' | 'lastCustomerMessageAt'> & { /** Null when orders could not be loaded. */ messages: Message[]; orders: Order[] | null };

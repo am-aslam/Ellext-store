@@ -1,15 +1,12 @@
 'use client';
 
-import Link from 'next/link';
+import { Bell, BellOff } from 'lucide-react';
 import { useRouter, useSelectedLayoutSegment } from 'next/navigation';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useTransition, type ReactNode } from 'react';
-import { BrandLogo } from '@/components/brand-logo';
-import { MobileFinanceNav } from '@/components/mobile-finance-nav';
 import { inboxTabs, isInTab, type InboxTab } from '@/lib/commerce/messaging';
 import type { ConversationSummary, MessageStatus } from '@/lib/commerce/staff-types';
 import { ConversationList } from './conversation-list';
-import { InboxRail } from './inbox-rail';
-import { useInboxPings } from './use-inbox-pings';
+import { useAlerts } from './inbox-alerts';
 
 /** canRemove: the server clearly did not send it. Without that it may have been sent, so only trying again is safe. */
 export type OutgoingReply = { id: string; text: string; sentAt: string; status: MessageStatus; error?: string; canRemove?: boolean };
@@ -65,7 +62,12 @@ export function InboxShell({ conversations, serverNow, children }: { conversatio
     if (document.hidden) return;
     if (busy.current) changed.current = true; else refresh();
   }, [refresh]);
-  const connected = useInboxPings(onPing);
+  const { connected, listen, receive, on, setOn, canAsk, ask } = useAlerts();
+  useEffect(() => listen(onPing), [listen, onPing]);
+  // Updates the menu count from the list that was just loaded.
+  useEffect(() => {
+    if (conversations) receive({ at: serverNow, chats: conversations.filter(chat => chat.unread > 0) });
+  }, [conversations, serverNow, receive]);
 
   // Starts counting again after each refresh finishes, so slow ones never pile up.
   useEffect(() => {
@@ -122,11 +124,10 @@ export function InboxShell({ conversations, serverNow, children }: { conversatio
   const rows = conversations?.map(item => item.id === activeId ? { ...item, unread: 0 } : item)
     .filter(item => isInTab(item, tab, now) || (tab === 'New' && openedIds.includes(item.id)));
 
-  return <InboxContext.Provider value={state}><main className="inbox-page" data-chat={activeId ? 'open' : 'none'}><div className="inbox-card">
-    <InboxRail active="/inbox" />
+  return <InboxContext.Provider value={state}><main className="inbox-page" data-chat={activeId ? 'open' : 'none'}>
     <section className="inbox-list-pane" aria-label="Conversations">
-      <div className="finance-mobile-topline"><MobileFinanceNav active="/inbox" /><Link href="/" className="currency-mobile-home"><BrandLogo /></Link></div>
-      <header className="inbox-heading"><h1>Inbox</h1></header>
+      <header className="inbox-heading"><h1>Inbox</h1><button type="button" className="inbox-icon-button" aria-pressed={on} aria-label="Message alerts" title={on ? 'Alerts are on' : 'Alerts are off'} onClick={() => setOn(!on)}>{on ? <Bell size={20} /> : <BellOff size={20} />}</button></header>
+      {on && canAsk && <button type="button" className="inbox-allow-alerts" onClick={ask}>Allow pop-ups when this tab is in the background</button>}
       {rows ? <>
         <div className="inbox-tabs" role="group" aria-label="Filter chats">{inboxTabs.map(name => <button key={name} type="button" aria-pressed={tab === name} onClick={() => { setTab(name); setOpenedIds([]); }}>{name}</button>)}</div>
         {rows.length ? <ConversationList conversations={rows} activeId={activeId} now={now} />
@@ -134,5 +135,5 @@ export function InboxShell({ conversations, serverNow, children }: { conversatio
       </> : <div className="inbox-state" role="alert"><strong>Conversations could not be loaded</strong><p>Check your connection and try again.</p><button type="button" disabled={refreshing} onClick={refresh}>{refreshing ? 'Trying…' : 'Try again'}</button></div>}
     </section>
     <section className="inbox-chat-pane" aria-label="Chat">{children}</section>
-  </div></main></InboxContext.Provider>;
+  </main></InboxContext.Provider>;
 }

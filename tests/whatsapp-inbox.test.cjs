@@ -187,6 +187,21 @@ test('database rows become chats, with safe text for missing details', async () 
   await assert.rejects(staff.getConversation(CHAT), error => /42501/.test(error.message) && !error.message.includes(PHONE));
 });
 
+test('the unread count needs a login and never carries customer details', async () => {
+  const at = '2026-12-30T10:21:07.123Z';
+  const chat = (id, unread) => ({ id, customer_id: 'k', name: 'Private Name', phone: PHONE, last_customer_message_at: at, unread, last_direction: 'in', last_type: 'text', last_body: 'private words', last_sent_at: at });
+  answers.wa_list_conversations = { data: [chat(CHAT, 2), chat('read-chat', 0)], error: null };
+  const route = load('app/api/inbox/unread/route.ts', { ...mocks, '@/lib/auth': { getCurrentUser: async () => currentUser }, '@/lib/commerce/staff-data': staff });
+  currentUser = null;
+  assert.equal((await route.GET()).status, 401);
+  currentUser = user;
+  const text = await (await route.GET()).text();
+  assert.deepEqual(JSON.parse(text).chats, [{ id: CHAT, unread: 2, lastCustomerMessageAt: at }]);
+  for (const secret of ['Private Name', PHONE, 'private words']) assert.ok(!text.includes(secret));
+  answers.wa_list_conversations = { data: null, error: { code: '42501', message: PHONE } };
+  assert.equal((await route.GET()).status, 503);
+});
+
 test('first-time setup works only on the development computer', async () => {
   const saved = { VERCEL: process.env.VERCEL, NODE_ENV: process.env.NODE_ENV, NEXT_PUBLIC_SUPABASE_URL: process.env.NEXT_PUBLIC_SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY };
   const created = [];
