@@ -33,68 +33,46 @@ function load(file, mocks) {
   return loaded.exports;
 }
 
-const shop = load(path.join(root, 'lib/commerce/shop-data.ts'));
 const { buildWhatsAppOrderUrl, cleanPhone, readOrderMessage } = load(path.join(root, 'lib/commerce/whatsapp.ts'));
-const search = params => shop.listShopProducts(shop.parseShopQuery(params));
+const { MAX_LINES, parseCart, setQuantity } = load(path.join(root, 'lib/commerce/cart.ts'));
 
 const asha = { name: 'Fake Asha', phone: '+91 98000 00001', address: '12 Sample Street\nKochi 000001' };
-const ring = { name: 'Ring & Co #1', code: 'ELX-1', priceInr: 1299 };
+const ring = { name: 'Ring & Co #1', code: 'ELX-1', priceInr: 1299, quantity: 1 };
 
 test('the WhatsApp order carries the product and delivery details, and staff can read them back', () => {
-  const url = new URL(buildWhatsAppOrderUrl('+91 98000-00000', ring, asha, 'https://shop.invalid/shop/ring', 'Size 7'));
+  const url = new URL(buildWhatsAppOrderUrl('+91 98000-00000', [ring], asha, 'https://shop.invalid'));
   assert.equal(url.origin + url.pathname, 'https://wa.me/919800000000');
   const text = url.searchParams.get('text');
-  assert.equal(text, 'Hello, I would like to order:\n\nProduct: Ring & Co #1\nCode: ELX-1\nOption: Size 7\nPrice: ₹1,299\nhttps://shop.invalid/shop/ring\n\nName: Fake Asha\nPhone: +91 98000 00001\nAddress: 12 Sample Street, Kochi 000001');
-  assert.deepEqual(readOrderMessage(text), { code: 'ELX-1', variant: 'Size 7', name: 'Fake Asha', phone: '+91 98000 00001', address: '12 Sample Street, Kochi 000001' });
-  const sneaky = new URL(buildWhatsAppOrderUrl('919800000000', ring, { ...asha, name: 'A\nCode: ELX-9' }, 'https://shop.invalid')).searchParams.get('text');
-  assert.equal(readOrderMessage(sneaky).code, 'ELX-1');
+  assert.equal(text, 'Hello, I would like to order:\n\nProduct: Ring & Co #1\nCode: ELX-1\nQuantity: 1\nPrice: ₹1,299\nhttps://shop.invalid/shop/elx-1\n\nTotal: ₹1,299\n\nName: Fake Asha\nPhone: +91 98000 00001\nAddress: 12 Sample Street, Kochi 000001');
+  assert.deepEqual(readOrderMessage(text), { items: [{ code: 'ELX-1', quantity: 1 }], name: 'Fake Asha', phone: '+91 98000 00001', address: '12 Sample Street, Kochi 000001' });
+  const sneaky = new URL(buildWhatsAppOrderUrl('919800000000', [ring], { ...asha, name: 'A\nCode: ELX-9' }, 'https://shop.invalid')).searchParams.get('text');
+  assert.deepEqual(readOrderMessage(sneaky).items, [{ code: 'ELX-1', quantity: 1 }]);
+  assert.deepEqual(readOrderMessage(text.replace('Quantity: 1\n', '')).items, [{ code: 'ELX-1', quantity: 1 }], 'a message without a quantity means one');
   for (const other of ['', 'Hi', 'Code: ELX-1', 'Hello, I would like to order:\na ring']) assert.equal(readOrderMessage(other), null);
 });
 
+test('a whole cart fits in one WhatsApp message and is read back', () => {
+  const lines = Array.from({ length: MAX_LINES }, (_, i) => ({ name: 'Long product name '.repeat(7), code: `P000000${10 + i}`, priceInr: 100, quantity: i % 3 + 1 }));
+  const url = buildWhatsAppOrderUrl('919800000000', lines, asha, 'https://shop.invalid');
+  assert.ok(url.length < 8000, `${url.length} characters`);
+  const text = new URL(url).searchParams.get('text');
+  assert.match(text, /Total: ₹3,900/);
+  assert.deepEqual(readOrderMessage(text).items, lines.map(({ code, quantity }) => ({ code, quantity })));
+});
+
+test('the cart keeps only real codes and sensible quantities', () => {
+  for (const raw of ['', 'broken', '{}', '[null,1,{"code":"<b>","quantity":1},{"code":"P0000000A","quantity":0.5}]']) assert.deepEqual(parseCart(raw), []);
+  const one = setQuantity([], 'P0000000A', 1);
+  assert.deepEqual(setQuantity(one, 'P0000000A', 99), [{ code: 'P0000000A', quantity: 10 }]);
+  assert.deepEqual(parseCart(JSON.stringify([...one, ...one])), one, 'no product twice');
+  assert.deepEqual(setQuantity(one, 'P0000000A', 0), []);
+});
+
 test('no order link without a full business number, and phone numbers are checked', () => {
-  for (const number of [undefined, '', '12345', '09800000000', 'not-a-number']) assert.equal(buildWhatsAppOrderUrl(number, ring, asha, ''), null);
+  for (const number of [undefined, '', '12345', '09800000000', 'not-a-number']) assert.equal(buildWhatsAppOrderUrl(number, [ring], asha, ''), null);
   assert.deepEqual(['+91 98000-00001', '9800000001', '12345', 'phone', '1234567890123456'].map(cleanPhone), ['919800000001', '9800000001', null, null, null]);
 });
 
-test('shop search, filters and sort work together', async () => {
-  assert.deepEqual((await search({ q: 'elx-r001' })).map(item => item.code), ['ELX-R001']);
-  assert.deepEqual((await search({ category: 'Ring', inStock: '1' })).map(item => item.code), ['ELX-R001']);
-  assert.deepEqual(await search({ q: 'no such product' }), []);
-  const prices = (await search({ sort: 'price-asc' })).map(item => item.priceInr);
-  assert.deepEqual(prices, [...prices].sort((a, b) => a - b));
-  assert.equal((await search({}))[0].id, 'p1', 'sorting must not reorder the source list');
-  assert.equal(shop.parseShopQuery({ sort: 'bad', q: ['one', 'two'] }).sort, 'featured');
-  assert.equal(await shop.getShopProduct('missing'), null);
-});
-
-test('mock products are consistent and expose no private fields', async () => {
-  const products = await search({});
-  assert.equal(new Set(products.map(item => item.slug)).size, products.length);
-  const allowed = new Set(['id', 'code', 'slug', 'name', 'description', 'category', 'priceInr', 'images', 'inStock', 'variants']);
-  for (const product of products) {
-    assert.deepEqual(Object.keys(product).filter(key => !allowed.has(key)), []);
-    if (product.variants) assert.equal(product.inStock, product.variants.some(item => item.inStock));
-    for (const image of product.images) assert.ok(fs.existsSync(path.join(root, 'public', image)), image);
-  }
-});
-
-test('shop code can never reach staff data, existing products or auth', () => {
-  const walk = directory => fs.readdirSync(directory, { withFileTypes: true }).flatMap(entry => entry.isDirectory() ? walk(path.join(directory, entry.name)) : [path.join(directory, entry.name)]);
-  const queue = [...walk(path.join(root, 'app/shop')), ...walk(path.join(root, 'components/shop'))];
-  const allowed = /^(app\/shop\/|components\/shop\/|components\/brand-logo\.tsx$|lib\/commerce\/(types|shop-data|format|whatsapp|mock\/shop)\.ts$)/;
-  const seen = new Set();
-  while (queue.length) {
-    const file = queue.pop();
-    if (seen.has(file)) continue;
-    seen.add(file);
-    const relative = path.relative(root, file).split(path.sep).join('/');
-    assert.match(relative, allowed, `Shop code must not import ${relative}`);
-    const source = fs.readFileSync(file, 'utf8');
-    assert.doesNotMatch(source, /\/api\/(?!shop\/)/, `${relative} must not call staff APIs`);
-    for (const { fileName } of ts.preProcessFile(source).importedFiles) { const local = resolveLocal(fileName, file); if (local) queue.push(local); }
-  }
-  assert.ok(seen.size > 10);
-});
 
 const order = (id, number, name, phone, status, code, itemName, priceInr, quantity = 1) => ({ id, number, status, customer: { id, name, phone }, trackingId: status === 'shipped' ? 'BD1234567' : null, items: [{ name: itemName, code, priceInr, quantity }] });
 const orders = [

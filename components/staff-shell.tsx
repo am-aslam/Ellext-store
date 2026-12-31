@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useRef, type ReactNode } from 'react';
-import { ArrowLeftRight, ChartNoAxesColumnIncreasing, LayoutDashboard, LogOut, Menu, MessageCircle, Package, Percent, ReceiptText, ShieldCheck, Store, TrendingUp, X } from 'lucide-react';
+import { ArrowLeftRight, ChartNoAxesColumnIncreasing, LayoutDashboard, LogOut, Menu, MessageCircle, Package, Percent, ReceiptText, ShieldCheck, ShoppingBag, Store, TrendingUp, X } from 'lucide-react';
 import { InboxAlertsProvider, MessagePopup, UnreadBadge, useInboxAlerts } from '@/components/inbox/inbox-alerts';
 import { BrandLogo } from '@/components/brand-logo';
 import { fetchWithDataLoading } from '@/lib/data-fetch';
@@ -17,6 +17,7 @@ const staffRoutes = [
   { href: '/expense-ledger', label: 'Expense Ledger', icon: ReceiptText },
   { href: '/inbox', label: 'Inbox', icon: MessageCircle },
   { href: '/orders', label: 'Orders', icon: Package },
+  { href: '/shop', label: 'Shop', icon: ShoppingBag, newTab: true },
   { href: '/super-admin', label: 'Super Admin', icon: ShieldCheck, superAdminOnly: true },
   { href: '/company-growth', label: 'Company Growth', icon: TrendingUp, superAdminOnly: true },
 ];
@@ -41,7 +42,7 @@ export function StaffShell({ isSuperAdmin, children }: { isSuperAdmin: boolean; 
   return <div className="app-page"><div className="app-card">
     <aside className="app-rail">
       <span className="app-rail-logo"><BrandLogo /></span>
-      <nav aria-label="Main navigation">{routes.map(({ href, label, icon: Icon }) => <Link key={href} href={href} prefetch={readsDatabase.includes(href) ? undefined : true} className="app-rail-item" aria-current={current(href)}><Icon size={21} strokeWidth={1.8} /><span className="app-rail-label">{label}</span>{href === '/inbox' && <UnreadBadge count={unread} label="unread" />}{href === '/orders' && <UnreadBadge count={newOrders} label="new" />}</Link>)}</nav>
+      <nav aria-label="Main navigation">{routes.map(({ href, label, icon: Icon, newTab }) => <Link key={href} href={href} target={newTab ? '_blank' : undefined} prefetch={newTab ? false : readsDatabase.includes(href) ? undefined : true} className="app-rail-item" aria-current={current(href)}><Icon size={21} strokeWidth={1.8} /><span className="app-rail-label">{label}</span>{href === '/inbox' && <UnreadBadge count={unread} label="unread" />}{href === '/orders' && <UnreadBadge count={newOrders} label="new" />}</Link>)}</nav>
       <button type="button" className="app-rail-item" onClick={signOut}><LogOut size={20} /><span className="app-rail-label">Sign out</span></button>
     </aside>
     <div className="app-topbar">
@@ -51,7 +52,7 @@ export function StaffShell({ isSuperAdmin, children }: { isSuperAdmin: boolean; 
     <dialog ref={menu} className="app-menu" aria-label="Menu" onClick={event => { if (event.target === event.currentTarget) closeMenu(); }}>
       <div>
         <header><BrandLogo /><button type="button" className="app-menu-button" aria-label="Close menu" onClick={closeMenu}><X size={20} /></button></header>
-        <nav aria-label="Main navigation">{routes.map(({ href, label, icon: Icon }) => <Link key={href} href={href} className="app-menu-item" aria-current={current(href)} onClick={closeMenu}><Icon size={20} strokeWidth={1.8} />{label}{href === '/inbox' && <UnreadBadge count={unread} label="unread" />}{href === '/orders' && <UnreadBadge count={newOrders} label="new" />}</Link>)}</nav>
+        <nav aria-label="Main navigation">{routes.map(({ href, label, icon: Icon, newTab }) => <Link key={href} href={href} target={newTab ? '_blank' : undefined} prefetch={newTab ? false : undefined} className="app-menu-item" aria-current={current(href)} onClick={closeMenu}><Icon size={20} strokeWidth={1.8} />{label}{href === '/inbox' && <UnreadBadge count={unread} label="unread" />}{href === '/orders' && <UnreadBadge count={newOrders} label="new" />}</Link>)}</nav>
         <button type="button" className="app-menu-item" onClick={signOut}><LogOut size={20} />Sign out</button>
       </div>
     </dialog>

@@ -49,21 +49,24 @@ export async function markOrderOpened(id: string): Promise<void> {
   if (error) throw inboxDatabaseError('markOrderOpened', error.code);
 }
 
-export type NewOrder = OrderCustomer & { messageId: string; variant?: string; quantity: number; priceInr: number };
+export type NewOrder = OrderCustomer & { messageId: string; items: { code: string; quantity: number; priceInr: number }[] };
 
-/** The product comes from the customer's saved message, not from the browser. Creating it twice returns the first order. */
-export async function createOrder(input: NewOrder, user: AppUser): Promise<{ id: string; number: string } | 'not_found' | 'bad_option'> {
+/** The products come from the customer's saved message, not from the browser. Creating it twice returns the first order. */
+export async function createOrder(input: NewOrder, user: AppUser): Promise<{ id: string; number: string } | 'not_found'> {
   const { data: message, error: messageError } = await inboxDatabase().from('wa_messages').select('conversation_id,direction,body').eq('id', input.messageId).maybeSingle();
   if (messageError) throw inboxDatabaseError('createOrder', messageError.code);
   const request = message?.direction === 'in' ? readOrderMessage(message.body) : null;
-  const product = request && await getShopProductByCode(request.code);
-  if (!message || !product) return 'not_found';
-  if (product.variants ? !product.variants.some(item => item.label === input.variant) : input.variant) return 'bad_option';
+  const items: OrderItem[] = [];
+  for (const { code, quantity, priceInr } of input.items) {
+    const product = request?.items.some(item => item.code === code) ? await getShopProductByCode(code) : null;
+    if (!product) return 'not_found';
+    items.push({ name: product.name, code: product.code, priceInr, quantity });
+  }
+  if (!message || !items.length) return 'not_found';
 
-  const item: OrderItem = { name: product.name, code: product.code, ...(input.variant && { variant: input.variant }), priceInr: input.priceInr, quantity: input.quantity };
   const created = await table().insert({
     conversation_id: message.conversation_id, message_id: input.messageId, customer_name: input.name, customer_phone: input.phone, customer_address: input.address,
-    items: [item], history: [{ status: 'new', at: new Date().toISOString() }], staff_id: user.id, staff_name: user.name,
+    items, history: [{ status: 'new', at: new Date().toISOString() }], staff_id: user.id, staff_name: user.name,
   }).select('id,number').single();
   const saved = created.error?.code === DUPLICATE
     ? await table().select('id,number').eq('message_id', input.messageId).neq('status', 'cancelled').single() : created;

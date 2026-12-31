@@ -57,7 +57,7 @@ function from(name) {
   };
   return chain;
 }
-const mocks = { 'next/server': { NextResponse: Response }, '@/lib/auth': { getSupabaseAdmin: () => ({ from }), getCurrentUser: async () => currentUser } };
+const mocks = { 'next/server': { NextResponse: Response }, '@/lib/auth': { getSupabaseAdmin: () => ({ from }), getCurrentUser: async () => currentUser }, './shop-data': { getShopProductByCode: async code => ({ P0000000A: { code, name: 'Solitaire Ring', priceInr: 1299 }, P0000000B: { code, name: 'Bangle', priceInr: 500 } })[code] ?? null } };
 const create = load('app/api/orders/route.ts', mocks);
 const change = load('app/api/orders/[id]/route.ts', mocks);
 const track = load('app/api/shop/track/route.ts', mocks);
@@ -66,9 +66,10 @@ const { buildWhatsAppOrderUrl } = load('lib/commerce/whatsapp.ts');
 
 const request = (body, method = 'POST') => new Request('https://example.invalid', { method, body: JSON.stringify(body) });
 const answer = async response => [response.status, await response.json()];
-const orderText = (code = 'ELX-R001', variant = 'Size 7') => new URL(buildWhatsAppOrderUrl('919800000000', { name: 'Solitaire Ring', code, priceInr: 1 }, { name: 'Fake', phone: PHONE, address: 'Fake street' }, '', variant)).searchParams.get('text');
+const orderText = (...codes) => new URL(buildWhatsAppOrderUrl('919800000000', (codes.length ? codes : ['P0000000A']).map(code => ({ name: 'Product', code, priceInr: 1, quantity: 1 })), { name: 'Fake', phone: PHONE, address: 'Fake street' }, '')).searchParams.get('text');
 const message = (extra = {}) => { const row = { id: randomUUID(), conversation_id: randomUUID(), direction: 'in', body: orderText(), ...extra }; rows.wa_messages.push(row); return row.id; };
-const form = (messageId, extra = {}) => ({ messageId, name: 'Fake', phone: '+91 98000 00001', address: 'Fake street', variant: 'Size 7', quantity: 2, priceInr: 1299, paid: true, ...extra });
+const line = (extra = {}) => ({ code: 'P0000000A', quantity: 2, priceInr: 1299, ...extra });
+const form = (messageId, extra = {}) => ({ messageId, name: 'Fake', phone: '+91 98000 00001', address: 'Fake street', items: [line()], paid: true, ...extra });
 const send = body => create.POST(request(body)).then(answer);
 const patch = (id, body) => change.PATCH(request(body, 'PATCH'), { params: { id } }).then(answer);
 const find = body => track.POST(request(body)).then(answer);
@@ -94,7 +95,7 @@ test('staff create one order from a customer message, with the product taken fro
   assert.deepEqual(await send(form(messageId)), [200, first], 'pressing twice returns the same order');
   const [row] = rows.shop_orders;
   assert.equal(rows.shop_orders.length, 1);
-  assert.deepEqual(row.items, [{ name: 'Solitaire Ring', code: 'ELX-R001', variant: 'Size 7', priceInr: 1299, quantity: 2 }]);
+  assert.deepEqual(row.items, [{ name: 'Solitaire Ring', code: 'P0000000A', priceInr: 1299, quantity: 2 }]);
   assert.deepEqual([row.customer_phone, row.staff_name, row.conversation_id, row.history[0].status], [PHONE, 'Staff', rows.wa_messages[0].conversation_id, 'new']);
   await patch(first.id, { status: 'cancelled' });
   assert.equal((await send(form(messageId)))[1].number, 'ELX-1002', 'a cancelled order can be created again');
@@ -102,9 +103,19 @@ test('staff create one order from a customer message, with the product taken fro
 
 test('an order needs a real order message, a payment and complete details', async () => {
   const messageId = message();
-  for (const bad of [{ paid: false }, { paid: 'yes' }, { name: ' ' }, { address: '' }, { phone: '123' }, { quantity: 0 }, { quantity: 1.5 }, { quantity: '2' }, { priceInr: 0 }, { priceInr: -5 }, { messageId: 'x' }, { variant: 'Size 99' }, { variant: null }]) assert.equal((await send(form(messageId, bad)))[0], 400, JSON.stringify(bad));
-  for (const wrong of [message({ body: 'Hi' }), message({ direction: 'out' }), message({ body: orderText('ELX-UNKNOWN') }), randomUUID()]) assert.equal((await send(form(wrong)))[0], 404);
+  for (const bad of [{ paid: false }, { paid: 'yes' }, { name: ' ' }, { address: '' }, { phone: '123' }, { items: [] }, { items: 'x' }, { items: [null] }, { items: [line(), line()] }, ...[{ quantity: 0 }, { quantity: 1.5 }, { quantity: '2' }, { priceInr: 0 }, { priceInr: -5 }].map(change => ({ items: [line(change)] })), { messageId: 'x' }]) assert.equal((await send(form(messageId, bad)))[0], 400, JSON.stringify(bad));
+  for (const wrong of [message({ body: 'Hi' }), message({ direction: 'out' }), message({ body: orderText('P0000000B') }), randomUUID()]) assert.equal((await send(form(wrong)))[0], 404);
   assert.deepEqual(rows.shop_orders, []);
+});
+
+test('a cart becomes one order, and staff can only order what the customer asked for', async () => {
+  const messageId = message({ body: orderText('P0000000A', 'P0000000B', 'P99999999') });
+  const second = line({ code: 'P0000000B', quantity: 1, priceInr: 500 });
+  assert.equal((await send(form(messageId, { items: [line(), line({ code: 'P99999999' })] })))[0], 404, 'a product that no longer exists');
+  assert.equal((await send(form(message(), { items: [line(), second] })))[0], 404, 'a product the customer did not ask for');
+  assert.deepEqual(rows.shop_orders, []);
+  assert.equal((await send(form(messageId, { items: [line(), second] })))[0], 200);
+  assert.deepEqual(rows.shop_orders[0].items.map(item => [item.name, item.quantity, item.priceInr]), [['Solitaire Ring', 2, 1299], ['Bangle', 1, 500]]);
 });
 
 test('orders move one step at a time, and shipping needs a courier and tracking ID', async () => {
@@ -160,4 +171,24 @@ test('database problems give a clear answer, and customer details are never logg
   assert.equal((await find({ number: '1001', phone: PHONE }))[0], 503);
   assert.equal(logs.length, 3);
   assert.ok(logs.every(line => !line.includes(PHONE)));
+});
+
+test('five wrong guesses start a wait, for one connection and for one order number', async t => {
+  let now = Date.now() + 3_600_000; // past any wait started by the tests above
+  t.mock.method(Date, 'now', () => now);
+  const from = (address, body) => track.POST(new Request('https://example.invalid', { method: 'POST', body: JSON.stringify(body), headers: address ? { 'x-real-ip': address } : {} }));
+  await newOrder();
+  const right = { number: '1001', phone: PHONE };
+  for (let i = 0; i < 8; i += 1) assert.equal((await from('10.0.0.9', right)).status, 200, 'the right details are never counted');
+
+  const guesses = await Promise.all(Array.from({ length: 9 }, (_, i) => from('10.0.0.1', { number: String(2000 + i), phone: PHONE })));
+  assert.deepEqual(guesses.map(item => item.status), [404, 404, 404, 404, 404, 429, 429, 429, 429], 'tries sent at the same time count too');
+  assert.equal(guesses[8].headers.get('retry-after'), '900');
+  assert.equal((await from('10.0.0.1', right)).status, 429);
+  assert.equal((await from('10.0.0.2', right)).status, 200, 'other visitors are not affected');
+
+  for (let i = 0; i < 5; i += 1) assert.equal((await from(`10.0.1.${i}`, { number: '1001', phone: `980000010${i}` })).status, 404);
+  assert.equal((await from('10.0.0.3', right)).status, 429, 'one order cannot be guessed from many connections');
+  now += 15 * 60 * 1000 + 1;
+  assert.equal((await from('10.0.0.1', right)).status, 200);
 });

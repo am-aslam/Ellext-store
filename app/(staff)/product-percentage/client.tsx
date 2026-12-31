@@ -4,9 +4,10 @@ import Image from 'next/image';
 import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowLeftRight, Check, LockKeyhole, Pencil, Percent, Share2, UnlockKeyhole } from 'lucide-react';
-import { isStoredCurrencyRate, isStoredCurrencyRows, isStoredProductIncreases, isStoredSellingEntries, storageKeys, type CurrencyRateSnapshot, type CurrencyRow, type ProductIncrease, type SellingEntry } from '@/lib/storage';
+import { isStoredPhoto, isStoredCurrencyRate, isStoredCurrencyRows, isStoredProductIncreases, isStoredSellingEntries, storageKeys, type CurrencyRateSnapshot, type CurrencyRow, type ProductIncrease, type SellingEntry } from '@/lib/storage';
 import { loadSharedDashboardValue, readCachedSharedDashboardValue, reconcileSharedReferences, saveSharedDashboardRow } from '@/lib/shared-dashboard';
-import { shareProductWithImage } from '@/lib/product-share';
+import { shopLink } from '@/lib/commerce/listing';
+import { productShareText, shareProductWithImage } from '@/lib/product-share';
 
 const formatMoney = (amount: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 }).format(amount);
 const formatDate = (date: string) => new Intl.DateTimeFormat('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }).format(new Date(date));
@@ -95,21 +96,11 @@ export default function ProductPercentagePage() {
   const shareProductOnWhatsApp = async (row: CurrencyRow, sellingPrice: number) => {
     if (!Number.isFinite(sellingPrice) || sellingPrice <= 0) { setNotice('Save a valid selling price before sharing this product.'); return; }
     const available = row.active && Math.max(0, row.productCount - (soldMap.get(row.id) ?? 0)) > 0;
-    const description = row.description.trim().replace(/\s+/g, ' ').slice(0, 180);
-    const message = [
-      `📢 *${available ? 'PRODUCT AVAILABLE!' : 'PRODUCT OUT OF STOCK'}*`, '',
-      `✨ *Product Name:* ${row.category || 'Product'}`, '',
-      `📝 *Description:* ${description}`, '',
-      `💰 *Price:* ${formatMoney(sellingPrice)}`, '',
-      `📦 *Availability:* ${available ? 'In Stock' : 'Out of Stock'}`,
-      `🚚 *Delivery:* ${available ? 'Available' : 'Not Available'}`, '',
-      '📞 *For Orders:* DM US', '',
-      '📸 Product images attached.', '',
-      '*EllextStore*',
-    ].join('\n');
+    const shop = shopLink({ id: row.id, active: row.active, priceInr: increaseMap.get(row.id)?.increaseInr, sharedPriceInr: sellingPrice, available, hasPhoto: isStoredPhoto(row.image) });
+    const message = productShareText({ category: row.category, description: row.description, price: formatMoney(sellingPrice), available, ...('link' in shop && { link: shop.link }) });
     try {
       await shareProductWithImage({ image: row.image, filename: row.category || row.description, text: message });
-      setNotice('Product image and details were shared. Choose WhatsApp, then a chat or Status.');
+      setNotice(`Product image and details were shared${'link' in shop ? ' with the shop link' : ''}. Choose WhatsApp, then a chat or Status.${'reason' in shop ? ` No shop link was added because ${shop.reason}.` : ''}`);
     } catch (error) {
       if (error instanceof Error && error.name === 'AbortError') return;
       setNotice(error instanceof Error ? error.message : 'Could not share the product image and details.');

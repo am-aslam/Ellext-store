@@ -6,6 +6,7 @@ export function BrandLogo() {
     alt="Ellext Clothing & Jewels"
     width={1981}
     height={793}
+    sizes="232px"
     className="brand-image"
     priority
   />;

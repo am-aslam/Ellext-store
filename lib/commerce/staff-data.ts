@@ -18,10 +18,12 @@ const toText = (type: string, body: string) => type === 'text' ? body : `Unsuppo
 
 async function toOrderRequest({ direction, type, body }: MessageRow): Promise<OrderRequest | undefined> {
   const message = direction === 'in' && type === 'text' ? readOrderMessage(body) : null;
-  const product = message && await getShopProductByCode(message.code);
-  if (!message || !product) return undefined;
-  const { name, phone, address, variant } = message;
-  return { name, phone, address, variant, product: { name: product.name, code: product.code, image: product.images[0], priceInr: product.priceInr, variants: product.variants?.map(item => item.label) } };
+  if (!message) return undefined;
+  const { name, phone, address } = message;
+  const found = await Promise.all(message.items.map(async item => ({ ...item, product: await getShopProductByCode(item.code) })));
+  const items = found.flatMap(({ product, code, quantity }) => product ? [{ name: product.name, code, image: product.photo, priceInr: product.priceInr, quantity }] : []);
+  // Shown to staff, so a product missing from the order is never a surprise.
+  return items.length ? { name, phone, address, items, missing: found.filter(item => !item.product).map(item => item.code) } : undefined;
 }
 
 /** Staff data source. Callers must check getCurrentUser() first: these read with full database access. */
