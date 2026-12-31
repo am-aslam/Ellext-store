@@ -1,4 +1,4 @@
-import { getStoredRowValidationIssue, isStoredCurrencyRate, isStoredCurrencyRows, isStoredProductIncreases, isStoredSellingEntries, readVersioned, readVersionedRaw, storageKeys, writeVersioned, type CurrencyRow, type ProductIncrease, type SellingEntry, type SharedRowSnapshotKey } from './storage';
+import { getStoredRowValidationIssue, isStoredCurrencyRate, isStoredCurrencyRows, isStoredProductIncreases, isStoredSellingEntries, productPhotoLink, readVersioned, readVersionedRaw, storageKeys, writeVersioned, type CurrencyRow, type ProductIncrease, type SellingEntry, type SharedRowSnapshotKey } from './storage';
 import { fetchWithDataLoading } from './data-fetch';
 import { setSharedDataDiagnostics, type SharedDataDiagnostic } from './shared-data-diagnostics';
 
@@ -377,7 +377,9 @@ function mergeRowCache(key: SharedRowKey, row: SharedRow, deleting = false) {
     : [...cached.filter(item => (key === storageKeys.currencyRows ? (item as CurrencyRow).id : (item as ProductIncrease | SellingEntry).sourceId) !== id), row];
   writeVersioned(key, next);
 }
-async function digestText(value: string): Promise<string> {
+/** SHA-256 of a photo; a photo link already carries it. */
+async function digestPhoto(value: string): Promise<string> {
+  if (value.startsWith(productPhotoLink)) return value.slice(productPhotoLink.length);
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
 }
@@ -389,7 +391,7 @@ async function sendSharedDashboardRow(key: SharedRowKey, operation: 'upsert' | '
   if (key === storageKeys.currencyRows && baseRow) {
     const { image, ...withoutImage } = baseRow as CurrencyRow;
     baseForConflict = withoutImage;
-    baseImageDigest = await digestText(image);
+    baseImageDigest = await digestPhoto(image);
     if (row && (row as CurrencyRow).image === image) {
       const { image: _unchangedImage, ...withoutUnchangedImage } = row as CurrencyRow;
       rowForRequest = withoutUnchangedImage as unknown as SharedRow;
@@ -419,12 +421,14 @@ async function sendSharedDashboardRow(key: SharedRowKey, operation: 'upsert' | '
   });
   const result = await parseSharedSaveResponse(response, key, payloadBytes);
   revisions.set(key, result.revision);
+  // Cache the photo link, as the server will send it; full photos overflow browser storage.
+  const savedRow = row && 'image' in row && row.image.startsWith('data:') ? { ...row, image: productPhotoLink + await digestPhoto(row.image) } : row;
   if (result.merged) {
     // A safe row-level merge may include unrelated edits from another tab.
     // Refresh the complete authoritative snapshot before replacing the cache.
     try { await loadSharedDashboardValue(key, sharedRowValidator(key)); }
     catch { /* Server confirmed the row; keep the preexisting cache and revision. */ }
-  } else if (row) mergeRowCache(key, row, operation === 'delete');
+  } else if (savedRow) mergeRowCache(key, savedRow, operation === 'delete');
   else if (operation === 'delete' && baseRow) mergeRowCache(key, baseRow, true);
   return result.storageMode;
 }

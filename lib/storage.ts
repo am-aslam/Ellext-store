@@ -43,6 +43,9 @@ export type SellingEntry = {
   updatedAt: string;
 };
 
+/** Browsers get this link plus the photo's SHA-256 in place of the photo itself. It must never be saved as a photo. */
+export const productPhotoLink = '/api/shared-dashboard/image?v=';
+
 export type SharedRowSnapshotKey = typeof storageKeys.currencyRows | typeof storageKeys.productIncreases | typeof storageKeys.sellingEntries;
 export type StoredRowValidationIssue = { field: string; rule: string };
 

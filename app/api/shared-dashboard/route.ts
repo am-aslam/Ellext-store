@@ -1,8 +1,8 @@
 import { NextResponse } from 'next/server';
 import { randomUUID } from 'node:crypto';
-import { getCurrentUser, mutateSharedDashboardRow, readSharedDashboardOverview, readSharedDashboardValue, readSharedDashboardValues, SharedDashboardConflictError, writeSharedDashboardValue } from '@/lib/auth';
+import { getCurrentUser, mutateSharedDashboardRow, readSharedDashboardForBrowser, readSharedDashboardOverview, SharedDashboardConflictError, writeSharedDashboardValue } from '@/lib/auth';
 import { SharedRowMutationError } from '@/lib/shared-row-mutation';
-import { getStoredRowValidationIssue, isStoredCurrencyRate, isStoredCurrencyRows, isStoredProductIncreases, isStoredSellingEntries, storageKeys } from '@/lib/storage';
+import { getStoredRowValidationIssue, isStoredCurrencyRate, isStoredCurrencyRows, isStoredProductIncreases, isStoredSellingEntries, productPhotoLink, storageKeys } from '@/lib/storage';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -81,10 +81,10 @@ export async function GET(request: Request) {
   if (!keys.length || keys.some(key => !validators[key])) { status = 400; failureCategory = 'invalid_key'; log(); return NextResponse.json({ error: 'Unknown shared data key.' }, { status }); }
   try {
     if (keys.length === 1 && !params.has('keys')) {
-      const snapshot = await readSharedDashboardValue(keys[0], requestId);
+      const snapshot = (await readSharedDashboardForBrowser(keys, requestId))[keys[0]];
       return respond(snapshot);
     }
-    const snapshots = await readSharedDashboardValues(keys, requestId);
+    const snapshots = await readSharedDashboardForBrowser(keys, requestId);
     return respond({ snapshots });
   } catch (error) {
     status = error instanceof Error && error.name === 'TimeoutError' ? 504 : 503;
@@ -194,6 +194,7 @@ export async function PUT(request: Request) {
         saved = await mutateSharedDashboardRow({ key: rowKey, operation: isDelete ? 'delete' : 'upsert', id: rowId, row: body.row as never, baseRow: body.baseRow ?? null, baseImageDigest, expectedRevision, requestId });
       } else {
         if (!validator(body.value)) { failureCategory = 'validation'; return respond({ error: 'Shared data did not pass validation.' }, 400); }
+        if (key === storageKeys.currencyRows && (body.value as { image: string }[]).some(row => row.image.startsWith(productPhotoLink))) { failureCategory = 'validation'; return respond({ error: 'Product photos are missing from this save. No data was changed.' }, 400); }
         saved = await writeSharedDashboardValue(key, body.value, expectedRevision, requestId);
       }
     } finally { writeDurationMs = Math.round(performance.now() - writeStartedAt); }

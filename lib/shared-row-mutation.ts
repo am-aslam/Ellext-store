@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { getStoredRowValidationIssue, storageKeys, type CurrencyRow, type ProductIncrease, type SellingEntry, type SharedRowSnapshotKey } from './storage';
+import { getStoredRowValidationIssue, productPhotoLink, storageKeys, type CurrencyRow, type ProductIncrease, type SellingEntry, type SharedRowSnapshotKey } from './storage';
 
 export type SharedRow = CurrencyRow | ProductIncrease | SellingEntry;
 export type SharedRowOperation = 'upsert' | 'delete';
@@ -46,6 +46,14 @@ function validationError(key: SharedRowSnapshotKey, row: unknown, index?: number
     'The submitted row does not match the required data format.',
     'target_row_validation', 400, issue.field, index, issue.rule,
   ) : null;
+}
+
+export function photoDigest(image: string): string { return createHash('sha256').update(image).digest('hex'); }
+
+/** Swap each stored photo for its link. Must match the SQL in readSharedDashboardForBrowser. */
+export function withPhotoLinks(rows: unknown): unknown {
+  if (!Array.isArray(rows)) return rows;
+  return rows.map(row => typeof row?.image === 'string' && row.image.startsWith('data:') ? { ...row, image: productPhotoLink + photoDigest(row.image) } : row);
 }
 
 export type SharedRowMutationPlan = {
@@ -109,6 +117,9 @@ export function prepareSharedRowMutation(input: {
     }
     const issue = validationError(key, candidateRow, match?.index);
     if (issue) throw issue;
+    if (key === storageKeys.currencyRows && (candidateRow as CurrencyRow).image.startsWith(productPhotoLink)) {
+      throw new SharedRowMutationError('The product photo is missing from this save. Choose the photo again. No data was changed.', 'target_row_validation', 400, 'image', match?.index, 'photo_not_link');
+    }
   }
 
   if (operation === 'upsert' && existing && canonicalJson(existing) === canonicalJson(candidateRow)) {
@@ -132,7 +143,7 @@ export function prepareSharedRowMutation(input: {
     const { image: _image, ...currentWithoutImage } = currentRecord;
     baseMatches = canonicalJson(currentWithoutImage) === canonicalJson(baseRow)
       && typeof currentRecord.image === 'string'
-      && createHash('sha256').update(currentRecord.image).digest('hex') === input.baseImageDigest;
+      && photoDigest(currentRecord.image) === input.baseImageDigest;
   }
   if (!baseMatches) throw new SharedDashboardConflictError('This product row changed in another session. The newer shared row was kept; refresh before retrying your saved draft.');
 
