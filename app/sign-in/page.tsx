@@ -28,15 +28,15 @@ export default function SignInPage() {
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Unable to sign in.'); setBusy(false); }
   }
 
-  return <main className="auth-page"><div className="auth-accent auth-accent-one" /><div className="auth-accent auth-accent-two" />
+  return <main className="auth-page">
     <section className="auth-card" aria-labelledby="signin-title">
       <Link href="/sign-in" className="auth-brand"><BrandLogo /></Link>
-      <span className="auth-kicker">SECURE DASHBOARD ACCESS</span><h1 id="signin-title">Welcome back</h1><p className="auth-intro">Sign in to manage products, exchange values, and sales.</p>
+      <h1 id="signin-title">Welcome back</h1><p className="auth-intro">Sign in to manage products, exchange values, and sales.</p>
       {status?.mode === 'sqlite' && status.supabaseConfigured && <div className="auth-fallback" role="status"><span /> Supabase is unavailable. Using local database.</div>}
       {!status?.setupComplete && <div className="auth-first-run"><ShieldCheck size={18} /><span>Set up your first Super Admin account to get started.</span><Link href="/sign-up">Set up <ArrowRight size={14} /></Link></div>}
-      <form onSubmit={submit} className="auth-form"><label>Email address<input type="email" autoComplete="username" required value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@company.com" /></label>
+      <form onSubmit={submit} className="action-form"><label>Email address<input type="email" autoComplete="username" required value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@company.com" /></label>
         <label>Password<input type="password" autoComplete="current-password" required value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Enter your password" /></label>
-        {error && <p className="auth-error" role="alert">{error}</p>}<button className="auth-submit" disabled={busy || !status?.setupComplete}>{busy ? 'Signing in…' : 'Sign in'} <ArrowRight size={16} /></button>
+        {error && <p className="form-error" role="alert">{error}</p>}<button className="form-submit" disabled={busy || !status?.setupComplete}>{busy ? 'Signing in…' : 'Sign in'} <ArrowRight size={16} /></button>
       </form>
       <div className="auth-footer"><ShieldCheck size={15} /> Role protected access · EllextStore</div>
     </section>

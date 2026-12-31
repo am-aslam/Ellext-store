@@ -78,11 +78,11 @@ const supabaseFetch: typeof fetch = (input, init = {}) => fetch(input, {
   // Keep a bounded margin for cold starts without allowing an unbounded wait.
   signal: init.signal ?? AbortSignal.timeout(8000),
 });
-function getSupabase(): SupabaseClient | null {
+export function getSupabase(): SupabaseClient | null {
   if (!supabaseUrl() || !anonKey()) return null;
   return createClient(supabaseUrl(), anonKey(), { auth: { autoRefreshToken: false, persistSession: false }, global: { fetch: supabaseFetch } });
 }
-function getSupabaseAdmin(): SupabaseClient | null {
+export function getSupabaseAdmin(): SupabaseClient | null {
   if (!supabaseUrl() || !adminKey()) return null;
   return createClient(supabaseUrl(), adminKey(), { auth: { autoRefreshToken: false, persistSession: false }, global: { fetch: supabaseFetch } });
 }
@@ -107,25 +107,26 @@ async function getCompanyDataStorageMode(): Promise<StorageMode> {
 async function listSupabaseUsers(): Promise<AppUser[]> {
   const client = getSupabaseAdmin();
   if (!client) return [];
-  const users: AppUser[] = [];
+  const users: Array<AppUser & { createdAt: string }> = [];
   for (let page = 1; ; page += 1) {
     const { data, error } = await client.auth.admin.listUsers({ page, perPage: 1000 });
     if (error) throw new Error(error.message);
     users.push(...data.users.flatMap((user) => {
       const role = user.app_metadata?.role;
       if (role !== 'admin' && role !== 'super_admin') return [];
-      return [{ id: user.id, email: user.email || '', name: user.user_metadata?.name || user.email || 'User', role }];
+      return [{ id: user.id, email: user.email || '', name: user.user_metadata?.name || user.email || 'User', role, createdAt: user.created_at }];
     }));
-    if (data.users.length < 1000) return users;
+    if (data.users.length < 1000) return users.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)).map(({ id, email, name, role }) => ({ id, email, name, role }));
   }
 }
 export async function hasSuperAdmin() {
   if (getSupabaseAdmin()) return (await listSupabaseUsers()).some((user) => user.role === 'super_admin');
   return Boolean(db().prepare("SELECT 1 FROM users WHERE role='super_admin' LIMIT 1").get());
 }
-export async function listAdmins(): Promise<AppUser[]> {
-  if (getSupabaseAdmin()) return (await listSupabaseUsers()).filter((user) => user.role === 'admin');
-  return db().prepare("SELECT id,email,name,role FROM users WHERE role='admin' ORDER BY created_at DESC").all() as AppUser[];
+/** Every dashboard account, newest first. */
+export async function listAccounts(): Promise<AppUser[]> {
+  if (getSupabaseAdmin()) return listSupabaseUsers();
+  return db().prepare('SELECT id,email,name,role FROM users ORDER BY created_at DESC').all() as AppUser[];
 }
 
 async function createRemoteUser(email: string, password: string, name: string, role: UserRole): Promise<AppUser | null> {
@@ -149,6 +150,8 @@ function insertUser(email: string, name: string, role: UserRole, password: strin
 }
 
 export async function createFirstSuperAdmin(email: string, name: string, password: string) {
+  // On a public site the first visitor could claim this account. Every Vercel deployment, preview or live, is a production build.
+  if (process.env.VERCEL || process.env.NODE_ENV === 'production') throw new Error('First-time setup is turned off on this site. Create the Super Admin from the development computer.');
   if (await hasSuperAdmin()) throw new Error('Super Admin setup is already complete. Sign in instead.');
   const remoteUser = await createRemoteUser(email, password, name, 'super_admin');
   if (remoteUser) return remoteUser;
@@ -156,11 +159,12 @@ export async function createFirstSuperAdmin(email: string, name: string, passwor
   return insertUser(email, name, 'super_admin', password, null);
 }
 
-export async function createAdmin(email: string, name: string, password: string) {
-  const remoteUser = await createRemoteUser(email, password, name, 'admin');
+/** A Gateway Admin is an account with the super_admin role, so it passes every Super Admin check. */
+export async function createAdmin(email: string, name: string, password: string, role: UserRole) {
+  const remoteUser = await createRemoteUser(email, password, name, role);
   if (remoteUser) return remoteUser;
   if (process.env.VERCEL) throw new Error('Configure Supabase before creating dashboard accounts on Vercel.');
-  return insertUser(email, name, 'admin', password, null);
+  return insertUser(email, name, role, password, null);
 }
 
 export function generateTemporaryPassword() { return `${randomBytes(12).toString('base64url')}A9!`; }

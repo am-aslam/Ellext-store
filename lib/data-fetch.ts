@@ -1,37 +1,15 @@
-type LoadingListener = (pendingCount: number) => void;
+let pendingSaves = 0;
 
-let pendingRequests = 0;
-const listeners = new Set<LoadingListener>();
-
-function publishPendingCount() {
-  listeners.forEach(listener => listener(pendingRequests));
-}
-
-function isAppApiRequest(input: RequestInfo | URL): boolean {
-  if (typeof window === 'undefined') return false;
-  const rawUrl = input instanceof Request ? input.url : String(input);
-  try {
-    return new URL(rawUrl, window.location.href).pathname.startsWith('/api/');
-  } catch {
-    return false;
-  }
-}
-
-export function subscribeToDataLoading(listener: LoadingListener): () => void {
-  listeners.add(listener);
-  listener(pendingRequests);
-  return () => listeners.delete(listener);
-}
-
+/** Fetch from the app's own API. While a save runs, CSS blocks clicks inside the page so a double click cannot save twice; the menu keeps working. */
 export async function fetchWithDataLoading(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  if (!isAppApiRequest(input)) return fetch(input, init);
+  if (!init?.method || init.method === 'GET') return fetch(input, init);
 
-  pendingRequests += 1;
-  publishPendingCount();
+  pendingSaves += 1;
+  document.documentElement.toggleAttribute('data-saving', true);
   try {
     return await fetch(input, init);
   } finally {
-    pendingRequests = Math.max(0, pendingRequests - 1);
-    publishPendingCount();
+    pendingSaves -= 1;
+    document.documentElement.toggleAttribute('data-saving', pendingSaves > 0);
   }
 }
