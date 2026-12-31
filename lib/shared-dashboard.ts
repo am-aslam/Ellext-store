@@ -318,7 +318,9 @@ export function saveSharedDashboardValue(key: SharedDashboardKey, value: unknown
         ? value.reduce((total, item) => total + (item && typeof item === 'object' && 'image' in item && typeof item.image === 'string' ? new TextEncoder().encode(item.image).byteLength : 0), 0)
         : 0;
       console.info('[shared-dashboard:payload]', JSON.stringify({ key, operation: 'replace-snapshot', valueBytesBeforeEnvelope: valueBytes, requestBytesAfterSerialization: payloadBytes, recordCount: Array.isArray(value) ? value.length : null, embeddedImageBytes }));
-      const response = await fetchWithDataLoading('/api/shared-dashboard', {
+      // The exchange rate saves by itself, so it must not lock the page.
+      const send = key === storageKeys.currencyRate ? fetch : fetchWithDataLoading;
+      const response = await send('/api/shared-dashboard', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
           body,

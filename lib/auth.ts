@@ -78,13 +78,14 @@ const supabaseFetch: typeof fetch = (input, init = {}) => fetch(input, {
   // Keep a bounded margin for cold starts without allowing an unbounded wait.
   signal: init.signal ?? AbortSignal.timeout(8000),
 });
+// retry is off: the library repeats a timed-out read 3 more times, which turned the 8 s limit into 39 s.
 export function getSupabase(): SupabaseClient | null {
   if (!supabaseUrl() || !anonKey()) return null;
-  return createClient(supabaseUrl(), anonKey(), { auth: { autoRefreshToken: false, persistSession: false }, global: { fetch: supabaseFetch } });
+  return createClient(supabaseUrl(), anonKey(), { auth: { autoRefreshToken: false, persistSession: false }, global: { fetch: supabaseFetch }, db: { retry: false } });
 }
 export function getSupabaseAdmin(): SupabaseClient | null {
   if (!supabaseUrl() || !adminKey()) return null;
-  return createClient(supabaseUrl(), adminKey(), { auth: { autoRefreshToken: false, persistSession: false }, global: { fetch: supabaseFetch } });
+  return createClient(supabaseUrl(), adminKey(), { auth: { autoRefreshToken: false, persistSession: false }, global: { fetch: supabaseFetch }, db: { retry: false } });
 }
 
 export function isSupabaseConfigured() { return Boolean(supabaseUrl() && anonKey() && adminKey()); }
@@ -457,27 +458,32 @@ export async function readSharedDashboardForBrowser(requestKeys: string[], reque
 
 let photoQueue: Promise<unknown> = Promise.resolve();
 let fallbackPhotos = new Map<string, string>();
+let photosPausedUntil = 0;
 
 /** One stored photo by its SHA-256. Photos wait their turn, so a page of them cannot use up the two database connections. */
 export function readSharedProductPhoto(digest: string): Promise<string | null> {
   const read = photoQueue.then(async () => {
     const kept = fallbackPhotos.get(digest);
     if (kept) return kept;
+    if (Date.now() < photosPausedUntil) throw new Error('Product photos are unavailable for a moment.');
     const pool = await getCompanyDataStorageMode() === 'supabase' ? expensePool() : null;
-    if (pool) {
-      try {
+    try {
+      if (pool) {
         const { rows } = await readProducts(pool, `SELECT item->>'image' AS image
           FROM public.dashboard_shared_state, jsonb_array_elements(payload) AS item
           WHERE storage_key = $1 AND item->>'image' LIKE 'data:%' AND encode(sha256(convert_to(item->>'image', 'UTF8')), 'hex') = $2 LIMIT 1`, [storageKeys.currencyRows, digest]);
         return (rows[0]?.image as string | undefined) ?? null;
-      } catch (error) {
-        console.warn(JSON.stringify({ event: 'shared_dashboard_photo_query', provider: 'supabase-postgres', status: 'error', category: safeConnectionError(error) }));
       }
+      // Only for setups without Postgres: the whole list is far too large to be a fallback for one failed photo.
+      const { value } = await readSharedDashboardValue(storageKeys.currencyRows);
+      fallbackPhotos = new Map((Array.isArray(value) ? value : []).filter(row => typeof row?.image === 'string' && row.image.startsWith('data:')).map(row => [photoDigest(row.image), row.image]));
+      return fallbackPhotos.get(digest) ?? null;
+    } catch (error) {
+      // Waiting photos must not each repeat a slow failure while the database is down.
+      photosPausedUntil = Date.now() + 30_000;
+      console.warn(JSON.stringify({ event: 'shared_dashboard_photo_query', provider: pool ? 'supabase-postgres' : 'full-list', status: 'error', category: safeConnectionError(error) }));
+      throw error;
     }
-    // Without Postgres the only way is the whole list, so keep its photos for the next requests.
-    const { value } = await readSharedDashboardValue(storageKeys.currencyRows);
-    fallbackPhotos = new Map((Array.isArray(value) ? value : []).filter(row => typeof row?.image === 'string' && row.image.startsWith('data:')).map(row => [photoDigest(row.image), row.image]));
-    return fallbackPhotos.get(digest) ?? null;
   });
   photoQueue = read.catch(() => {});
   return read;
@@ -631,9 +637,16 @@ export async function mutateSharedDashboardRow(input: {
 
 
 export type LedgerRecord = { id: string; amount: number; category: string; note: string; date: string; createdBy: string };
+/** Supabase's shared pooler holds one of about 15 places per open connection on port 5432, which a few Vercel copies use up. Port 6543 holds a place only during a query. */
+export function serverlessDatabaseUrl(value: string): string {
+  const url = new URL(value);
+  if (url.hostname.endsWith('.pooler.supabase.com') && url.port === '5432') url.port = '6543';
+  return url.href;
+}
 function expensePool(): Pool | null {
-  const connectionString = process.env.SUPABASE_DB_URL?.trim();
-  if (!connectionString) return null;
+  const configured = process.env.SUPABASE_DB_URL?.trim();
+  if (!configured) return null;
+  const connectionString = serverlessDatabaseUrl(configured);
   if (!globalForDb.ellextExpensePool) {
     const databaseHost = new URL(connectionString).hostname;
     const ssl = ['localhost', '127.0.0.1', '::1'].includes(databaseHost) ? false : { rejectUnauthorized: false };
