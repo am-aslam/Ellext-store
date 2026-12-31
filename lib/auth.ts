@@ -78,7 +78,7 @@ const supabaseFetch: typeof fetch = (input, init = {}) => fetch(input, {
   // Keep a bounded margin for cold starts without allowing an unbounded wait.
   signal: init.signal ?? AbortSignal.timeout(8000),
 });
-function getSupabase(): SupabaseClient | null {
+export function getSupabase(): SupabaseClient | null {
   if (!supabaseUrl() || !anonKey()) return null;
   return createClient(supabaseUrl(), anonKey(), { auth: { autoRefreshToken: false, persistSession: false }, global: { fetch: supabaseFetch } });
 }

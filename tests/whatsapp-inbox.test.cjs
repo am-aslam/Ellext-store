@@ -139,6 +139,34 @@ test('marking read passes on the last message seen', async () => {
   assert.deepEqual(calls, [['wa_mark_read', { p_conversation_id: CHAT, p_message_id: messageId }]]);
 });
 
+test('only current Supabase staff get a Realtime token, and it is never logged', async () => {
+  const id = randomUUID();
+  let account, links, ended, linkError;
+  const admin = {
+    getUserById: async () => account ? { data: { user: account }, error: null } : { data: { user: null }, error: { status: 404 } },
+    generateLink: async input => { links.push(input); return linkError ? { data: null, error: linkError } : { data: { properties: { hashed_token: 'fake-hash' } }, error: null }; },
+    signOut: async (token, scope) => { ended.push([token, scope]); return { error: null }; },
+  };
+  const verifyOtp = async () => ({ data: { user: { id }, session: { access_token: 'fake-realtime-token' } }, error: null });
+  const route = load('app/api/inbox/realtime/route.ts', { ...mocks, '@/lib/auth': { getCurrentUser: async () => currentUser, getSupabaseAdmin: () => ({ auth: { admin } }), getSupabase: () => ({ auth: { verifyOtp } }) } });
+  const ask = async () => { links = []; ended = []; const response = await route.POST(); return [response.status, (await response.json()).token]; };
+  const staffAccount = { id, email: 'staff@example.invalid', app_metadata: { role: 'admin' } };
+
+  currentUser = null; account = staffAccount;
+  assert.deepEqual([await ask(), links], [[401, null], []]);
+  currentUser = { ...user, id };
+  assert.deepEqual(await ask(), [200, 'fake-realtime-token']);
+  assert.deepEqual([links, ended], [[{ type: 'magiclink', email: 'staff@example.invalid' }], [['fake-realtime-token', 'local']]]);
+  account = null;
+  assert.deepEqual([await ask(), links], [[200, null], []], 'an unknown account must never be created');
+  account = { ...staffAccount, app_metadata: {} };
+  assert.deepEqual([await ask(), links], [[200, null], []], 'a removed role ends access');
+  account = staffAccount; linkError = { status: 500, code: 'unexpected', message: 'staff@example.invalid' };
+  assert.deepEqual(await ask(), [503, null]);
+  assert.equal(logs.length, 1);
+  for (const secret of ['staff@example.invalid', 'fake-hash', 'fake-realtime-token']) assert.ok(!logs[0].includes(secret));
+});
+
 test('database rows become chats, with safe text for missing details', async () => {
   const at = '2026-12-30T10:21:07.123456+00:00';
   answers.wa_list_conversations = { data: [{ id: CHAT, customer_id: 'k', name: '', phone: PHONE, last_customer_message_at: at, unread: 2, last_direction: 'in', last_type: 'image', last_body: '', last_sent_at: at }], error: null };

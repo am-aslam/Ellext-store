@@ -6,20 +6,22 @@ import { Fragment, useEffect, useRef, useState } from 'react';
 import { findCurrentOrder, formatDay, formatTime, formatTimeLeft, getReplyWindow, listSharedFiles, searchMessages, splitMatches } from '@/lib/commerce/messaging';
 import { applyOrderChanges } from '@/lib/commerce/orders';
 import { useOrderChanges } from '@/components/orders/order-changes';
-import type { Conversation, MessageStatus } from '@/lib/commerce/staff-types';
+import type { Conversation } from '@/lib/commerce/staff-types';
 import { MessageAttachment } from './attachment';
 import { Avatar } from './avatar';
 import { CustomerPanel } from './customer-panel';
 import { useInbox } from './inbox-shell';
+import { MessageStatus } from './message-status';
 import { ReplyBox } from './reply-box';
 
-const statusLabels: Record<MessageStatus, string> = { sending: 'Sending…', unconfirmed: 'Not confirmed', sent: 'Sent', delivered: 'Delivered', read: 'Read', failed: 'Not delivered' };
-
 export function ChatThread({ conversation }: { conversation: Conversation }) {
-  const { id, customer, lastCustomerMessageAt, messages } = conversation;
+  const { id, customer, lastCustomerMessageAt } = conversation;
   const orderChanges = useOrderChanges();
   const orders = conversation.orders.map(order => applyOrderChanges(order, orderChanges));
-  const { now, refresh, sendReply } = useInbox();
+  const { now, refresh, outbox, sendReply, retryReply, removeReply } = useInbox();
+  // Once the server has a reply, its version is the right one.
+  const waiting = (outbox[id] ?? []).filter(reply => !conversation.messages.some(message => message.id === reply.id));
+  const messages = [...conversation.messages, ...waiting.map(({ id: messageId, text, sentAt, status }) => ({ id: messageId, text, sentAt, status, direction: 'out' as const }))];
   const [showDetails, setShowDetails] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
   const [search, setSearch] = useState('');
@@ -32,7 +34,9 @@ export function ChatThread({ conversation }: { conversation: Conversation }) {
   const newestId = messages[messages.length - 1]?.id;
   const newestIncomingId = messages.findLast(message => message.direction === 'in')?.id;
 
-  useEffect(() => { if (log.current) log.current.scrollTop = log.current.scrollHeight; }, [newestId, showDetails, replyWindow.open, query]);
+  const unsentCount = waiting.filter(reply => reply.error).length;
+
+  useEffect(() => { if (log.current) log.current.scrollTop = log.current.scrollHeight; }, [newestId, unsentCount, showDetails, replyWindow.open, query]);
 
   // Only a chat that is really on screen counts as read.
   useEffect(() => {
@@ -65,6 +69,7 @@ export function ChatThread({ conversation }: { conversation: Conversation }) {
       <div className="inbox-messages" ref={log} role="log" aria-label={`Messages with ${customer.name}`} tabIndex={0}>
         {visible.map((message, index) => {
           const day = formatDay(message.sentAt, now);
+          const unsent = waiting.find(reply => reply.id === message.id && reply.error);
           return <Fragment key={message.id}>
             {(index === 0 || formatDay(visible[index - 1].sentAt, now) !== day) && <div className="inbox-day"><span suppressHydrationWarning>{day}</span></div>}
             <div className={`inbox-message inbox-message-${message.direction}`}>
@@ -73,7 +78,8 @@ export function ChatThread({ conversation }: { conversation: Conversation }) {
                 {message.attachment && <MessageAttachment attachment={message.attachment} />}
                 {message.text && <p>{splitMatches(message.text, query).map((part, position) => position % 2 ? <mark key={position}>{part}</mark> : part)}</p>}
               </div>
-              <small>{message.staffName && `${message.staffName} · `}<time dateTime={message.sentAt} suppressHydrationWarning>{formatTime(message.sentAt)}</time>{message.status && <span className={message.status === 'failed' || message.status === 'unconfirmed' ? 'inbox-failed' : undefined}> · {statusLabels[message.status]}</span>}</small>
+              {unsent ? <div className="inbox-unsent" role="alert"><span>{unsent.error}</span><button type="button" onClick={() => retryReply(id, unsent)}>Try again</button>{unsent.canRemove && <button type="button" onClick={() => removeReply(id, unsent.id)}>Remove</button>}</div>
+                : <small>{message.staffName && `${message.staffName} · `}<time dateTime={message.sentAt} suppressHydrationWarning>{formatTime(message.sentAt)}</time>{message.status && <MessageStatus status={message.status} />}</small>}
             </div>
           </Fragment>;
         })}

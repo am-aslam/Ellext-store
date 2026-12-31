@@ -151,6 +151,13 @@ test('signed-in staff get the inbox, and a failed list becomes an error state', 
   assert.equal(failed.props.conversations, null);
 });
 
+test('Enter sends, except with Shift, on touch keyboards and while an IME is composing', () => {
+  const press = (extra, touch = false) => messaging.isSendKey({ key: 'Enter', shiftKey: false, isComposing: false, keyCode: 13, ...extra }, touch);
+  assert.equal(press({}), true);
+  for (const extra of [{ shiftKey: true }, { isComposing: true }, { keyCode: 229 }, { key: 'a', keyCode: 65 }]) assert.equal(press(extra), false, JSON.stringify(extra));
+  assert.equal(press({}, true), false);
+});
+
 test('inbox tabs: New means unread, Closed means the reply window has closed', () => {
   const ids = tab => chats.filter(item => messaging.isInTab(item, tab, Date.now())).map(item => item.id);
   assert.deepEqual(ids('All'), ['c1', 'c2', 'c3', 'c4']);

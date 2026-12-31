@@ -11,6 +11,10 @@ export function getReplyWindow(lastCustomerMessageAt: string | null, now: number
   return { open: msLeft > 0, msLeft };
 }
 
+/** Enter sends, except with Shift, on a touch keyboard, or while an IME is composing (Safari then reports key code 229). */
+export const isSendKey = ({ key, shiftKey, isComposing, keyCode }: { key: string; shiftKey: boolean; isComposing: boolean; keyCode: number }, touch: boolean) =>
+  key === 'Enter' && !shiftKey && !isComposing && keyCode !== 229 && !touch;
+
 export function formatTimeLeft(ms: number): string {
   const minutes = Math.max(1, Math.floor(ms / 60_000));
   return minutes < 60 ? `${minutes}m left` : `${Math.floor(minutes / 60)}h ${minutes % 60}m left`;

@@ -644,7 +644,12 @@ body{background:#fff}
 .inbox-bubble>:is(.inbox-file,.inbox-voice,.inbox-lightbox)+p{margin-top:10px}
 .inbox-message mark{padding:0 1px;border-radius:4px;background:#ffd9c9;color:inherit}
 .inbox-message>small{padding:0 5px;color:var(--quiet);font-size:12px}
-.inbox-failed{color:#a92c3b;font-weight:500}
+.inbox-status{display:inline-flex;align-items:center;gap:3px;margin-left:5px;vertical-align:-3px}
+.inbox-status[data-status=read]{color:#12833f}
+.inbox-status[data-status=failed]{color:#a92c3b;font-weight:500}
+.inbox-status[data-status=unconfirmed]{color:#8a5300;font-weight:500}
+.inbox-unsent{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:0 12px;padding:0 5px;color:#a92c3b;font-size:12px}
+.inbox-unsent button{min-height:44px;padding:0 6px;background:none;color:var(--teal);font-weight:600;text-decoration:underline}
 .inbox-photo{display:block;padding:0;overflow:hidden;border-radius:14px;background:var(--soft)}
 .inbox-photo img{display:block;width:170px;height:130px;object-fit:cover}
 .inbox-lightbox{width:min(560px,calc(100vw - 32px));max-width:none;margin:auto;padding:14px;border:0;border-radius:26px;background:#fff}
@@ -666,7 +671,7 @@ body{background:#fff}
 .inbox-file small{color:var(--quiet);font-size:12px}
 .inbox-reply{flex:none;position:relative;padding:14px 20px;display:flex;align-items:flex-end;gap:10px;border-top:1px solid #e4eded}
 .inbox-reply .inbox-icon-button{display:grid}
-.inbox-reply textarea{flex:1;min-width:0;height:44px;padding:9px 12px;border:1px solid transparent;border-radius:15px;background:#fff;resize:none;color:#1d2b2b;font:inherit;font-size:16px}
+.inbox-reply textarea{flex:1;min-width:0;field-sizing:content;min-height:46px;max-height:140px;padding:9px 12px;border:1px solid transparent;border-radius:15px;background:#fff;resize:none;color:#1d2b2b;font:inherit;font-size:16px}
 .inbox-send{flex:none;min-height:46px;padding:0 20px;border-radius:15px;background:var(--accent);color:#fff;display:flex;align-items:center;justify-content:center;gap:10px;font-size:15px;font-weight:600}
 .inbox-send:hover{background:#b13e1b}
 .inbox-page button:disabled{background:#e3eaea;color:#556868;cursor:not-allowed}

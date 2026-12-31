@@ -1,4 +1,5 @@
-// Tests 002_whatsapp_inbox.sql. Set INBOX_TEST_DB_URL to a throwaway local Supabase Postgres; it drops the wa_ tables there.
+// Tests 002_whatsapp_inbox.sql and 003_inbox_pings.sql. Set INBOX_TEST_DB_URL to the database of a throwaway local
+// Supabase that has Realtime running (`supabase start`); it drops the wa_ tables there.
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const fs = require('node:fs');
@@ -12,6 +13,7 @@ else {
   if (!['127.0.0.1', 'localhost'].includes(new URL(url).hostname)) throw new Error('These tests drop tables, so they only run on a local database.');
   const pool = new Pool({ connectionString: url });
   const migration = fs.readFileSync(path.join(__dirname, '../supabase/migrations/002_whatsapp_inbox.sql'), 'utf8');
+  const pingMigration = fs.readFileSync(path.join(__dirname, '../supabase/migrations/003_inbox_pings.sql'), 'utf8');
   const tables = ['wa_customers', 'wa_conversations', 'wa_messages'];
   const HOUR = 3_600_000;
   const ago = ms => new Date(Date.now() - ms).toISOString();
@@ -35,6 +37,8 @@ else {
     const old = await pool.query("SELECT oid::regprocedure AS name FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname LIKE 'wa\\_%'");
     for (const { name } of old.rows) await pool.query(`DROP FUNCTION ${name}`);
     await pool.query(migration);
+    await pool.query('DROP POLICY IF EXISTS "Staff can listen to inbox pings" ON realtime.messages');
+    await pool.query(pingMigration);
   });
   beforeEach(() => pool.query('TRUNCATE public.wa_customers CASCADE'));
   after(() => pool.end());
@@ -46,7 +50,7 @@ else {
     assert.ok(rows.every(row => row.relrowsecurity));
     assert.equal((await pool.query('SELECT 1 FROM pg_policies WHERE tablename = ANY($1)', [tables])).rows.length, 0);
     const functions = (await pool.query("SELECT oid, proname FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname LIKE 'wa\\_%'")).rows;
-    assert.equal(functions.length, 5);
+    assert.equal(functions.length, 6);
     for (const role of ['anon', 'authenticated']) {
       for (const table of tables) for (const sql of [`SELECT * FROM public.${table}`, `DELETE FROM public.${table}`, `INSERT INTO public.${table} DEFAULT VALUES`]) await assert.rejects(as(role, sql), { code: '42501' }, `${role}: ${sql}`);
       for (const { oid, proname } of functions) assert.equal((await pool.query('SELECT has_function_privilege($1, $2::oid, $3) AS ok', [role, oid, 'EXECUTE'])).rows[0].ok, false, `${role} ${proname}`);
@@ -156,6 +160,44 @@ else {
     const failed = await start(id);
     await finish(failed.id, 'failed', null, 131047);
     assert.deepEqual([(await message(failed.id)).status, (await message(failed.id)).error_code], ['failed', 131047]);
+  });
+
+  test('each real change sends one empty private ping, and repeats send none', async () => {
+    const pings = async () => (await pool.query("SELECT payload - 'id' AS payload, event, topic, private FROM realtime.messages WHERE topic = 'staff-inbox'")).rows;
+    const count = async action => { const before = (await pings()).length; await action(); return (await pings()).length - before; };
+    const first = incoming();
+    assert.equal(await count(() => save([first])), 1);
+    assert.equal(await count(() => save([first])), 0);
+    const [{ id }] = await list();
+    let reply;
+    assert.equal(await count(async () => { reply = await start(id); }), 1);
+    assert.equal(await count(() => finish(reply.id, 'sent', 'wamid.ping')), 1);
+    assert.equal(await count(() => status('wamid.ping', 'delivered')), 1);
+    assert.equal(await count(() => status('wamid.ping', 'delivered')), 0);
+    const [{ id: seen }] = await server("SELECT id FROM public.wa_messages WHERE direction = 'in'");
+    assert.equal(await count(() => server('SELECT public.wa_mark_read($1, $2)', [id, seen])), 1);
+    assert.equal(await count(() => server('SELECT public.wa_mark_read($1, $2)', [id, seen])), 0);
+    for (const ping of await pings()) assert.deepEqual(ping, { payload: {}, event: 'changed', topic: 'staff-inbox', private: true });
+  });
+
+  test('only staff may listen to pings, on that channel only, and no browser may send them', async () => {
+    await save([incoming()]);
+    const seenBy = async (role, claims, topic = 'staff-inbox', sql = 'SELECT 1 FROM realtime.messages LIMIT 1') => {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query("SELECT set_config('request.jwt.claims', $1, true), set_config('realtime.topic', $2, true)", [JSON.stringify(claims), topic]);
+        await client.query(`SET LOCAL ROLE ${role}`);
+        return (await client.query(sql)).rowCount;
+      } finally { await client.query('ROLLBACK'); client.release(); }
+    };
+    const claims = role => ({ role: 'authenticated', app_metadata: role ? { role } : {} });
+    for (const role of ['admin', 'super_admin']) assert.equal(await seenBy('authenticated', claims(role)), 1, role);
+    assert.equal(await seenBy('authenticated', claims(null)), 0);
+    assert.equal(await seenBy('authenticated', { ...claims(null), user_metadata: { role: 'admin' } }), 0, 'users can edit their own user_metadata');
+    assert.equal(await seenBy('authenticated', claims('admin'), 'other'), 0);
+    assert.equal(await seenBy('anon', claims('admin')), 0);
+    await assert.rejects(seenBy('authenticated', claims('admin'), 'staff-inbox', "INSERT INTO realtime.messages (topic, extension, event, payload, private) VALUES ('staff-inbox', 'broadcast', 'changed', '{}', true)"), { code: '42501' });
   });
 
   test('marking a chat read leaves newer messages unread', async () => {
