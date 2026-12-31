@@ -35,7 +35,7 @@ function load(file, mocks) {
 const users = { signedOut: null, admin: { id: 'a', email: 'a@example.invalid', name: 'Test Admin', role: 'admin' }, superAdmin: { id: 's', email: 's@example.invalid', name: 'Test Owner', role: 'super_admin' } };
 const staffPages = ['/', '/currency-exchange', '/product-percentage', '/selling-details', '/ellext-retailers', '/expense-ledger', '/inbox', '/inbox/[id]', '/orders', '/orders/[id]'];
 const superAdminPages = ['/super-admin', '/company-growth'];
-const publicPages = ['/shop', '/shop/[slug]', '/shop/track', '/sign-in', '/sign-up'];
+const publicPages = ['/shop', '/shop/[slug]', '/shop/cart', '/shop/track', '/sign-in', '/sign-up'];
 
 const pages = new Map(fs.readdirSync(path.join(root, 'app'), { recursive: true }).map(file => file.split(path.sep).join('/')).filter(file => /(^|\/)page\.tsx$/.test(file))
   .map(file => [`/${file.split('/').slice(0, -1).filter(part => !part.startsWith('(')).join('/')}`, path.join(root, 'app', file)]));
@@ -107,7 +107,7 @@ test('Admin can save and delete shared data and expenses, but cannot manage Admi
   assert.deepEqual(await call('auth/admins/list/route.ts', 'GET', users.admin), [403, 0]);
 });
 
-test('the shared menu lists eight pages for Admin and adds two for Super Admin', () => {
+test('the shared menu lists the staff pages and the shop for Admin and adds two for Super Admin', () => {
   const { renderToStaticMarkup } = require('react-dom/server');
   const { createElement } = require('react');
   const { StaffShell } = load(path.join(root, 'components/staff-shell.tsx'), { 'next/navigation': { usePathname: () => '/orders/o1', useRouter: () => ({}) } });
@@ -117,7 +117,9 @@ test('the shared menu lists eight pages for Admin and adds two for Super Admin',
     assert.equal(nav.match(/aria-current="page"[^>]*href="\/orders"|href="\/orders"[^>]*aria-current="page"/g)?.length, 1, 'only Orders is marked');
     assert.equal(nav.match(/aria-current/g).length, 1);
     assert.match(nav, /Sign out/);
-    return [...nav.matchAll(/href="([^"]+)"/g)].map(match => match[1]).sort();
+    const shop = /<a[^>]*href="\/shop"[^>]*>/.exec(nav)[0];
+    assert.match(shop, /target="_blank"/, 'the shop opens in a new tab');
+    return [...nav.matchAll(/href="([^"]+)"/g)].map(match => match[1]).filter(href => href !== '/shop').sort();
   };
   for (const part of ['aside', 'dialog']) {
     assert.deepEqual(menu(false, part), staffPages.filter(route => !route.includes('[')).sort(), part);

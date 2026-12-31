@@ -16,7 +16,8 @@ export function OrderRequestCard({ conversationId, messageId, request, order, ca
   const dialog = useRef<HTMLDialogElement>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const { product } = request;
+  const [included, setIncluded] = useState(() => request.items.map(item => item.code));
+  const items = request.items.filter(item => included.includes(item.code));
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -25,7 +26,7 @@ export function OrderRequestCard({ conversationId, messageId, request, order, ca
     try {
       const response = await fetch('/api/orders', {
         method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ messageId, name: form.get('name'), phone: form.get('phone'), address: form.get('address'), variant: form.get('variant'), quantity: Number(form.get('quantity')), priceInr: Number(form.get('price')), paid: form.get('paid') === 'on' }),
+        body: JSON.stringify({ messageId, name: form.get('name'), phone: form.get('phone'), address: form.get('address'), items: items.map(({ code }) => ({ code, quantity: Number(form.get(`quantity-${code}`)), priceInr: Number(form.get(`price-${code}`)) })), paid: form.get('paid') === 'on' }),
       });
       const result = await response.json();
       if (response.ok) {
@@ -39,18 +40,23 @@ export function OrderRequestCard({ conversationId, messageId, request, order, ca
   };
 
   return <div className="inbox-request">
-    <Image src={product.image} alt="" width={64} height={64} />
-    <div><b>{product.name}</b><span>{request.variant && `${request.variant} · `}{formatInr(product.priceInr)}</span></div>
+    <ul className="inbox-request-lines">
+      {request.items.map(item => <li key={item.code}><Image src={item.image} alt="" width={64} height={64} unoptimized /><div><b>{item.name}</b><span>{item.quantity} × {formatInr(item.priceInr)}</span></div></li>)}
+      {request.missing.length > 0 && <li>Not in the shop any more: {request.missing.join(', ')}</li>}
+    </ul>
     {order ? <Link href={`/orders/${order.id}`} className="orders-secondary">{order.number}<OrderStatusBadge status={order.status} /></Link>
       : canCreate && <button type="button" className="inbox-send" onClick={() => dialog.current?.showModal()}>Create order</button>}
     <dialog ref={dialog} className="orders-dialog" aria-label="Create order">
-      <h2>Create order</h2><p>{product.name} · {product.code}</p>
+      <h2>Create order</h2><p>Check every product, quantity and price.</p>
       <form className="order-form" onSubmit={submit}>
-        {product.variants && <label>Option<select name="variant" required defaultValue={product.variants.includes(request.variant ?? '') ? request.variant : ''}><option value="" disabled>Choose an option</option>{product.variants.map(label => <option key={label}>{label}</option>)}</select></label>}
-        <div className="order-form-pair">
-          <label>Quantity<input name="quantity" type="number" required min={1} max={100} step={1} defaultValue={1} /></label>
-          <label>Price each (₹)<input name="price" type="number" required min={0.01} max={10_000_000} step={0.01} defaultValue={product.priceInr} /></label>
-        </div>
+        {items.map(item => <fieldset key={item.code} className="order-form-item"><legend>{item.name}</legend>
+          <div className="order-form-pair">
+            <label>Quantity<input name={`quantity-${item.code}`} type="number" required min={1} max={100} step={1} defaultValue={item.quantity} /></label>
+            <label>Price each (₹)<input name={`price-${item.code}`} type="number" required min={0.01} max={10_000_000} step={0.01} defaultValue={item.priceInr} /></label>
+          </div>
+          {items.length > 1 && <button type="button" className="orders-secondary" onClick={() => setIncluded(included.filter(code => code !== item.code))}>Leave out</button>}
+        </fieldset>)}
+        {items.length < request.items.length && <button type="button" className="orders-secondary" onClick={() => setIncluded(request.items.map(item => item.code))}>Put back all products</button>}
         <label>Customer name<input name="name" required maxLength={100} defaultValue={request.name} /></label>
         <label>Phone number<input name="phone" type="tel" required maxLength={20} defaultValue={request.phone} /></label>
         <label>Delivery address<textarea name="address" required maxLength={500} rows={3} defaultValue={request.address} /></label>

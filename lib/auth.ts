@@ -418,6 +418,13 @@ function readProducts(pool: Pool, text: string, values: string[]) {
   return pool.query(query);
 }
 
+/** One read for the public shop. It has no fallback: the Data API could only answer with the full staff data. */
+export async function queryShopProducts<Row>(text: string): Promise<Row[]> {
+  const pool = await getCompanyDataStorageMode() === 'supabase' ? expensePool() : null;
+  if (!pool) throw new Error('The shop needs SUPABASE_DB_URL.');
+  return (await readProducts(pool, text, [])).rows as Row[];
+}
+
 function linkPhotos(snapshots: Record<string, SharedDashboardSnapshot>): Record<string, SharedDashboardSnapshot> {
   const products = snapshots[storageKeys.currencyRows];
   return products ? { ...snapshots, [storageKeys.currencyRows]: { ...products, value: withPhotoLinks(products.value) } } : snapshots;

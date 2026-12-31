@@ -1,26 +1,16 @@
 'use client';
 
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useId, useRef, useState, type FormEvent } from 'react';
 import { MessageCircle, ShoppingBag } from 'lucide-react';
 import { formatInr } from '@/lib/commerce/format';
-import { buildWhatsAppOrderUrl, cleanPhone } from '@/lib/commerce/whatsapp';
-import type { ShopProduct } from '@/lib/commerce/types';
+import { buildWhatsAppOrderUrl, cleanPhone, type OrderCustomer, type OrderLine } from '@/lib/commerce/whatsapp';
 
-type OrderProduct = Pick<ShopProduct, 'name' | 'code' | 'slug' | 'priceInr' | 'inStock' | 'variants'>;
-
-export function WhatsAppOrderButton({ product, businessNumber }: { product: OrderProduct; businessNumber?: string }) {
-  const [variantId, setVariantId] = useState('');
+export function WhatsAppOrderButton({ items, businessNumber, label = 'Buy now', plain = false }: { items: OrderLine[]; businessNumber?: string; label?: string; plain?: boolean }) {
   const [error, setError] = useState('');
   const dialog = useRef<HTMLDialogElement>(null);
-  const options = useRef<HTMLFieldSetElement>(null);
-  // On a slow phone an option can be tapped before this code has loaded.
-  useEffect(() => { setVariantId(options.current?.querySelector<HTMLInputElement>('input:checked')?.value ?? ''); }, []);
-  const variants = product.variants ?? [];
-  const variant = variants.find(item => item.id === variantId);
-  const buildUrl = (customer: { name: string; phone: string; address: string }, origin: string) => buildWhatsAppOrderUrl(businessNumber, product, customer, `${origin}/shop/${product.slug}`, variant?.label);
-  const blocked = !product.inStock ? 'This product is out of stock.'
-    : !buildUrl({ name: '', phone: '', address: '' }, '') ? 'WhatsApp ordering is not available right now.'
-      : variants.length > 0 && !variant ? 'Choose an option to order.' : '';
+  const id = useId();
+  const buildUrl = (customer: OrderCustomer, origin: string) => buildWhatsAppOrderUrl(businessNumber, items, customer, origin);
+  const blocked = !buildUrl({ name: '', phone: '', address: '' }, '');
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -34,12 +24,11 @@ export function WhatsAppOrderButton({ product, businessNumber }: { product: Orde
   };
 
   return <div className="shop-order">
-    {variants.length > 0 && <fieldset ref={options} className="shop-variants"><legend>Choose an option</legend>{variants.map(item => <label key={item.id}><input type="radio" name="variant" value={item.id} checked={item.id === variantId} disabled={!item.inStock} onChange={() => setVariantId(item.id)} /><span>{item.label}{!item.inStock && <small>Sold out</small>}</span></label>)}</fieldset>}
-    <button className="shop-order-button" type="button" disabled={Boolean(blocked)} aria-describedby="shop-order-note" onClick={() => dialog.current?.showModal()}><ShoppingBag size={19} /> Buy now</button>
-    <p id="shop-order-note" className="shop-order-note" aria-live="polite">{blocked || 'No account needed. You finish the order on WhatsApp.'}</p>
-    <dialog ref={dialog} className="orders-dialog" aria-labelledby="shop-buy-title">
-      <h2 id="shop-buy-title">Delivery details</h2>
-      <p>{product.name}{variant && ` · ${variant.label}`} · {formatInr(product.priceInr)}</p>
+    <button className={plain ? 'shop-text-button' : 'shop-order-button'} type="button" disabled={blocked} aria-describedby={plain ? undefined : `${id}-note`} onClick={() => dialog.current?.showModal()}>{!plain && <ShoppingBag size={19} />} {label}</button>
+    {!plain && <p id={`${id}-note`} className="shop-order-note">{blocked ? 'WhatsApp ordering is not available right now.' : 'No account needed. You finish the order on WhatsApp.'}</p>}
+    <dialog ref={dialog} className="orders-dialog" aria-labelledby={`${id}-title`}>
+      <h2 id={`${id}-title`}>Delivery details</h2>
+      <p>{items.length === 1 ? items[0].name : `${items.length} products`} · {formatInr(items.reduce((sum, item) => sum + item.quantity * item.priceInr, 0))}</p>
       <form className="order-form" onSubmit={submit}>
         <label>Full name<input name="name" required maxLength={100} autoComplete="name" /></label>
         <label>Phone number<input name="phone" type="tel" required maxLength={20} autoComplete="tel" /></label>

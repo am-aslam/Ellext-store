@@ -22,7 +22,8 @@ export type Message = {
 };
 
 export type OrderStatus = 'new' | 'confirmed' | 'packed' | 'shipped' | 'delivered' | 'cancelled';
-/** Name, code, variant and price are copied when the order is placed, so later product edits never change it. */
+/** Name, code and price are copied when the order is placed, so later product edits never change it. */
+// `variant` is only on orders from before the shop used real products.
 export type OrderItem = { name: string; code: string; variant?: string; priceInr: number; quantity: number };
 export type OrderEvent = { status: OrderStatus; at: string };
 export type Order = {
@@ -35,7 +36,7 @@ export type Order = {
   staffName: string;
 };
 /** What a customer asked for in an order message from the shop, with the shop's own product details. */
-export type OrderRequest = OrderCustomer & { variant?: string; product: { name: string; code: string; image: string; priceInr: number; variants?: string[] } };
+export type OrderRequest = OrderCustomer & { items: { name: string; code: string; image: string; priceInr: number; quantity: number }[]; missing: string[] };
 
 export type ConversationSummary = {
   id: string;

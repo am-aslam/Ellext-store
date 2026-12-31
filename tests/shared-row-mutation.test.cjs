@@ -462,7 +462,7 @@ test('an edit made from an old photo is refused when someone else changed the ph
 
 test('the photo address needs a login, serves only real photos and never caches a failure', async () => {
   let user = null, photo = image;
-  const photoRoute = loadTypeScript('app/api/shared-dashboard/image/route.ts', { '@/lib/auth': { getCurrentUser: async () => user, readSharedProductPhoto: async () => { if (photo instanceof Error) throw photo; return photo; } } });
+  const photoRoute = loadTypeScript('app/api/shared-dashboard/image/route.ts', { '@/lib/product-photo': loadTypeScript('lib/product-photo.ts'), '@/lib/auth': { getCurrentUser: async () => user, readSharedProductPhoto: async () => { if (photo instanceof Error) throw photo; return photo; } } });
   const get = (address = photoLink) => photoRoute.GET(new Request('http://localhost' + address));
   assert.equal((await get()).status, 401);
   user = { role: 'admin' };

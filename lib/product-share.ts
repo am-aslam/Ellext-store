@@ -23,6 +23,24 @@ async function asJpegFile(image: string, filename: string): Promise<File> {
   return new File([jpeg], safeJpegName(filename), { type: 'image/jpeg' });
 }
 
+export type ProductDetails = { category?: string; description: string; price: string; available: boolean; link?: string };
+
+/** The caption customers receive. It must never hold a purchase cost or other staff data. */
+export function productShareText({ category, description, price, available, link }: ProductDetails): string {
+  return [
+    `📢 *${available ? 'PRODUCT AVAILABLE!' : 'PRODUCT OUT OF STOCK'}*`, '',
+    `✨ *Product Name:* ${category || 'Product'}`, '',
+    `📝 *Description:* ${description.trim().replace(/\s+/g, ' ').slice(0, 180)}`, '',
+    `💰 *Price:* ${price}`, '',
+    `📦 *Availability:* ${available ? 'In Stock' : 'Out of Stock'}`,
+    `🚚 *Delivery:* ${available ? 'Available' : 'Not Available'}`, '',
+    '📞 *For Orders:* DM US', '',
+    ...(link ? [`🛒 *Buy now:* ${link}`, ''] : []),
+    '📸 Product images attached.', '',
+    '*EllextStore*',
+  ].join('\n');
+}
+
 /** Opens the platform share sheet with the JPG and its caption (WhatsApp is chosen there). */
 export async function shareProductWithImage({ image, filename, text }: ProductShare): Promise<void> {
   if (typeof navigator.share !== 'function' || typeof navigator.canShare !== 'function') {

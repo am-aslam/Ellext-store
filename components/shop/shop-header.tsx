@@ -1,9 +1,14 @@
 import Link from 'next/link';
+import { Suspense } from 'react';
 import { BrandLogo } from '@/components/brand-logo';
+import { listShopCategories } from '@/lib/commerce/shop-data';
+import { ShopNav } from './shop-nav';
 
-export function ShopHeader() {
+export async function ShopHeader() {
+  // Order tracking must keep working when products cannot be read.
+  const categories = await listShopCategories().catch(() => []);
   return <header className="shop-header">
     <Link href="/shop" className="shop-brand"><BrandLogo /></Link>
-    <nav aria-label="Shop"><span className="shop-demo">Demo data</span><Link href="/shop/track">Track order</Link></nav>
+    <Suspense><ShopNav categories={categories} /></Suspense>
   </header>;
 }

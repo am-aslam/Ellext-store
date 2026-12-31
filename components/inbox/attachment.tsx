@@ -13,9 +13,9 @@ const wave = <svg viewBox="0 0 100 28" preserveAspectRatio="none" fill="currentC
 function Photo({ photo }: { photo: Kind<'image'> }) {
   const dialog = useRef<HTMLDialogElement>(null);
   return <>
-    <button type="button" className="inbox-photo" aria-label={`Open photo ${photo.name}`} onClick={() => dialog.current?.showModal()}><Image src={photo.src} alt="" width={170} height={130} /></button>
+    <button type="button" className="inbox-photo" aria-label={`Open photo ${photo.name}`} onClick={() => dialog.current?.showModal()}><Image unoptimized src={photo.src} alt="" width={170} height={130} /></button>
     <dialog ref={dialog} className="inbox-lightbox" aria-label={photo.name} onClick={event => { if (event.target === event.currentTarget) event.currentTarget.close(); }}>
-      <Image src={photo.src} alt={photo.name} width={600} height={600} />
+      <Image unoptimized src={photo.src} alt={photo.name} width={600} height={600} />
       <div>{photo.name}<button type="button" onClick={() => dialog.current?.close()}>Close</button></div>
     </dialog>
   </>;
