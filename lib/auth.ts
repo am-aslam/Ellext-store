@@ -9,8 +9,8 @@ import { mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { cookies } from 'next/headers';
-import { storageKeys, type SharedRowSnapshotKey } from '@/lib/storage';
-import { mutateSharedRowWithStore, reconcileAmbiguousSnapshotWrite, SharedDashboardConflictError, type SharedRowOperation } from '@/lib/shared-row-mutation';
+import { productPhotoLink, storageKeys, type SharedRowSnapshotKey } from '@/lib/storage';
+import { mutateSharedRowWithStore, photoDigest, reconcileAmbiguousSnapshotWrite, SharedDashboardConflictError, withPhotoLinks, type SharedRowOperation } from '@/lib/shared-row-mutation';
 export { SharedDashboardConflictError } from '@/lib/shared-row-mutation';
 
 export type UserRole = 'super_admin' | 'admin';
@@ -411,6 +411,78 @@ export async function readSharedDashboardValue(storageKey: string, requestId?: s
   return (await readSharedDashboardValues([storageKey], requestId))[storageKey];
 }
 
+// A busy database was measured taking 3-5 s for product reads that normally take under 0.1 s; the pool's 4 s limit is too short for that.
+function readProducts(pool: Pool, text: string, values: string[]) {
+  const query = { text, values, query_timeout: 8000 };
+  return pool.query(query);
+}
+
+function linkPhotos(snapshots: Record<string, SharedDashboardSnapshot>): Record<string, SharedDashboardSnapshot> {
+  const products = snapshots[storageKeys.currencyRows];
+  return products ? { ...snapshots, [storageKeys.currencyRows]: { ...products, value: withPhotoLinks(products.value) } } : snapshots;
+}
+
+/**
+ * Shared data for the browser, with each stored photo replaced by its link.
+ * With photos the product list passes Vercel's 4.5 MB response limit, so Postgres
+ * swaps them before sending. Saves must keep using readSharedDashboardValue.
+ */
+export async function readSharedDashboardForBrowser(requestKeys: string[], requestId?: string): Promise<Record<string, SharedDashboardSnapshot>> {
+  const storageMode = await getCompanyDataStorageMode();
+  const pool = storageMode === 'supabase' && requestKeys.includes(storageKeys.currencyRows) ? expensePool() : null;
+  if (!pool) return linkPhotos(await readSharedDashboardValues(requestKeys, requestId));
+  const readProductList = async (): Promise<Record<string, SharedDashboardSnapshot>> => {
+    const startedAt = performance.now();
+    try {
+      // to_jsonb writes the time exactly as the Data API does, so revisions stay comparable.
+      const { rows: [row] } = await readProducts(pool, `
+        SELECT to_jsonb(updated_at) #>> '{}' AS revision, (
+          SELECT COALESCE(jsonb_agg(CASE WHEN item->>'image' LIKE 'data:%'
+            THEN jsonb_set(item, '{image}', to_jsonb($2::text || encode(sha256(convert_to(item->>'image', 'UTF8')), 'hex')))
+            ELSE item END ORDER BY position), '[]'::jsonb)
+          FROM jsonb_array_elements(payload) WITH ORDINALITY AS list(item, position)
+        ) AS payload
+        FROM public.dashboard_shared_state WHERE storage_key = $1`, [storageKeys.currencyRows, productPhotoLink]);
+      console.info(JSON.stringify({ event: 'shared_dashboard_products_query', requestId: requestId ?? null, provider: 'supabase-postgres', status: 'ok', durationMs: Math.round(performance.now() - startedAt) }));
+      return { [storageKeys.currencyRows]: { value: row?.payload ?? null, revision: row?.revision ?? null, storageMode } };
+    } catch (error) {
+      console.warn(JSON.stringify({ event: 'shared_dashboard_products_query', requestId: requestId ?? null, provider: 'supabase-postgres', status: 'error', category: safeConnectionError(error), durationMs: Math.round(performance.now() - startedAt) }));
+      return linkPhotos(await readSharedDashboardValues([storageKeys.currencyRows], requestId));
+    }
+  };
+  const otherKeys = requestKeys.filter(key => key !== storageKeys.currencyRows);
+  const [products, others] = await Promise.all([readProductList(), otherKeys.length ? readSharedDashboardValues(otherKeys, requestId) : {}]);
+  return { ...others, ...products };
+}
+
+let photoQueue: Promise<unknown> = Promise.resolve();
+let fallbackPhotos = new Map<string, string>();
+
+/** One stored photo by its SHA-256. Photos wait their turn, so a page of them cannot use up the two database connections. */
+export function readSharedProductPhoto(digest: string): Promise<string | null> {
+  const read = photoQueue.then(async () => {
+    const kept = fallbackPhotos.get(digest);
+    if (kept) return kept;
+    const pool = await getCompanyDataStorageMode() === 'supabase' ? expensePool() : null;
+    if (pool) {
+      try {
+        const { rows } = await readProducts(pool, `SELECT item->>'image' AS image
+          FROM public.dashboard_shared_state, jsonb_array_elements(payload) AS item
+          WHERE storage_key = $1 AND item->>'image' LIKE 'data:%' AND encode(sha256(convert_to(item->>'image', 'UTF8')), 'hex') = $2 LIMIT 1`, [storageKeys.currencyRows, digest]);
+        return (rows[0]?.image as string | undefined) ?? null;
+      } catch (error) {
+        console.warn(JSON.stringify({ event: 'shared_dashboard_photo_query', provider: 'supabase-postgres', status: 'error', category: safeConnectionError(error) }));
+      }
+    }
+    // Without Postgres the only way is the whole list, so keep its photos for the next requests.
+    const { value } = await readSharedDashboardValue(storageKeys.currencyRows);
+    fallbackPhotos = new Map((Array.isArray(value) ? value : []).filter(row => typeof row?.image === 'string' && row.image.startsWith('data:')).map(row => [photoDigest(row.image), row.image]));
+    return fallbackPhotos.get(digest) ?? null;
+  });
+  photoQueue = read.catch(() => {});
+  return read;
+}
+
 /**
  * Read the compact dashboard summary directly from Postgres. The currency
  * snapshot can contain multi-megabyte base64 images; the dashboard charts and
@@ -425,7 +497,7 @@ export async function readSharedDashboardOverview(requestId?: string): Promise<R
     const startedAt = performance.now();
     const snapshots = await readSharedDashboardValues([storageKeys.currencyRows, storageKeys.productIncreases, storageKeys.sellingEntries], requestId);
     console.info(JSON.stringify({ event: 'shared_dashboard_overview_query', requestId: requestId ?? null, provider: 'supabase-rest-fallback', status: 'ok', reason: 'postgres_not_configured', durationMs: Math.round(performance.now() - startedAt) }));
-    return snapshots;
+    return linkPhotos(snapshots);
   }
 
   const startedAt = performance.now();
@@ -455,7 +527,7 @@ export async function readSharedDashboardOverview(requestId?: string): Promise<R
     try {
       const snapshots = await readSharedDashboardValues([storageKeys.currencyRows, storageKeys.productIncreases, storageKeys.sellingEntries], requestId);
       console.info(JSON.stringify({ event: 'shared_dashboard_overview_query', requestId: requestId ?? null, provider: 'supabase-rest-fallback', status: 'ok', durationMs: Math.round(performance.now() - startedAt) }));
-      return snapshots;
+      return linkPhotos(snapshots);
     } catch (restError) {
       console.error(JSON.stringify({ event: 'shared_dashboard_overview_query', requestId: requestId ?? null, provider: 'supabase-rest-fallback', status: 'error', category: safeConnectionError(restError), durationMs: Math.round(performance.now() - startedAt) }));
       throw new Error(`Supabase PostgreSQL connection failed (${safeConnectionError(postgresError)}), and the Supabase REST fallback failed (${safeConnectionError(restError)}).`);

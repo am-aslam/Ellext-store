@@ -48,8 +48,7 @@ const auth = {
   getCurrentUser: async () => ({ id: 'test-admin', role: 'admin', name: 'Test Admin', email: 'test@example.invalid' }),
   mutateSharedDashboardRow: (input) => mutation.mutateSharedRowWithStore(input, activeStore),
   readSharedDashboardOverview: async () => ({}),
-  readSharedDashboardValue: async () => ({}),
-  readSharedDashboardValues: async () => ({}),
+  readSharedDashboardForBrowser: async () => ({}),
   SharedDashboardConflictError: mutation.SharedDashboardConflictError,
   writeSharedDashboardValue: async () => ({}),
 };
@@ -398,4 +397,85 @@ test('malformed digest syntax is rejected before reading or writing the snapshot
   assert.equal(json.validation.field, 'baseImageDigest');
   assert.deepEqual(store.rows(), [original]);
   assert.equal(store.writes(), 0);
+});
+
+const photoLink = storage.productPhotoLink + crypto.createHash('sha256').update(image).digest('hex');
+
+test('the browser gets a link for each stored photo and every other field unchanged', () => {
+  const rows = [original, { ...original, id: 'web', image: 'https://example.invalid/a.jpg' }, { ...original, id: 'none', image: '' }, null];
+  assert.deepEqual(mutation.withPhotoLinks(rows), [{ ...original, image: photoLink }, rows[1], rows[2], null]);
+  assert.equal(rows[0].image, image, 'the stored rows are not changed');
+});
+
+test('a photo link is never saved in place of a photo', async () => {
+  for (const body of [
+    requestBody({ row: changedRow({ image: photoLink }) }),
+    requestBody({ row: changedRow({ id: 'new', image: photoLink }), baseRow: null, id: 'new' }),
+    { key, value: [{ ...original, image: photoLink }], revision: '2026-11-24T10:00:00.000Z' },
+  ]) {
+    const store = makeStore();
+    const { response } = await runPut(body, store);
+    assert.equal(response.status, 400);
+    assert.equal(store.writes(), 0);
+    assert.deepEqual(store.rows(), [original]);
+  }
+});
+
+function loadClient(store, cache = {}) {
+  const sent = [];
+  const client = loadTypeScript('lib/shared-dashboard.ts', {
+    './storage': { ...storage, readVersionedRaw: name => cache[name] ?? null, readVersioned: name => cache[name] ?? null, writeVersioned: (name, value) => { cache[name] = value; return true; } },
+    './data-fetch': { fetchWithDataLoading: async (_url, init) => { sent.push(JSON.parse(init.body)); activeStore = store; return put(sent.at(-1)); } },
+    './shared-data-diagnostics': diagnosticsStore,
+  });
+  return { client, sent, cache };
+}
+
+test('edit, archive, new photo and delete work from a list that holds only photo links', async t => {
+  t.mock.method(console, 'info', () => {});
+  const linked = { ...original, image: photoLink };
+  const store = makeStore();
+  const { client, sent, cache } = loadClient(store, { [key]: [linked] });
+
+  await client.saveSharedDashboardRow(key, { ...linked, description: 'Edited', active: false }, linked);
+  assert.deepEqual(store.rows(), [{ ...original, description: 'Edited', active: false }], 'the stored photo is kept');
+  assert.equal(Object.hasOwn(sent[0].row, 'image'), false);
+
+  const edited = { ...linked, description: 'Edited', active: false };
+  const newImage = 'data:image/png;base64,BB==';
+  await client.saveSharedDashboardRow(key, { ...edited, image: newImage }, edited);
+  assert.equal(store.rows()[0].image, newImage);
+  assert.equal(cache[key][0].image, storage.productPhotoLink + mutation.photoDigest(newImage), 'the browser keeps a link, not the photo');
+
+  await client.deleteSharedDashboardRow(key, cache[key][0]);
+  assert.deepEqual(store.rows(), []);
+});
+
+test('an edit made from an old photo is refused when someone else changed the photo', async t => {
+  for (const method of ['info', 'error']) t.mock.method(console, method, () => {});
+  const store = makeStore([{ ...original, image: 'data:image/png;base64,CC==' }]);
+  const { client } = loadClient(store);
+  const linked = { ...original, image: photoLink };
+  await assert.rejects(client.saveSharedDashboardRow(key, { ...linked, description: 'Edited' }, linked), /conflict/i);
+  assert.equal(store.writes(), 0);
+});
+
+test('the photo address needs a login, serves only real photos and never caches a failure', async () => {
+  let user = null, photo = image;
+  const photoRoute = loadTypeScript('app/api/shared-dashboard/image/route.ts', { '@/lib/auth': { getCurrentUser: async () => user, readSharedProductPhoto: async () => { if (photo instanceof Error) throw photo; return photo; } } });
+  const get = (address = photoLink) => photoRoute.GET(new Request('http://localhost' + address));
+  assert.equal((await get()).status, 401);
+  user = { role: 'admin' };
+  const ok = await get();
+  assert.equal(ok.status, 200);
+  assert.equal(ok.headers.get('content-type'), 'image/png');
+  assert.match(ok.headers.get('cache-control'), /private.*immutable/);
+  assert.deepEqual(Buffer.from(await ok.arrayBuffer()), Buffer.from('AA==', 'base64'));
+  assert.equal((await get('/api/shared-dashboard/image?v=1')).status, 400);
+  for (const [value, status] of [[null, 404], ['data:image/svg+xml;base64,AA==', 404], ['data:text/html;base64,AA==', 404], [new Error('down'), 503]]) {
+    photo = value;
+    const response = await get();
+    assert.equal(response.status, status);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+  }
 });
