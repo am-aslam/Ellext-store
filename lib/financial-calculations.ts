@@ -1,51 +1,80 @@
-import type { CurrencyRateSnapshot, CurrencyRow, ProductIncrease, SellingEntry } from './storage';
+import { productCode } from './commerce/listing';
+import type { CurrencyRateSnapshot, CurrencyRow, OnlineSale, ProductIncrease, SellingEntry } from './storage';
 
-export type DashboardSalesRow = { row: CurrencyRow; sold: number; retailerSold: number; collected: number | null; updatedAt: string; hasLog: boolean };
-export type DashboardSalesSummary = { rows: DashboardSalesRow[]; sold: number; available: number; collected: number | null };
+export type ProductSales = {
+  row: CurrencyRow;
+  manual: number; retailer: number; online: number; sold: number;
+  /** Product count less everything sold, never below 0. */
+  left: number;
+  /** Null when units were sold without a saved price. */
+  manualInr: number | null; retailerInr: number | null; onlineInr: number; collected: number | null;
+  /** The latest saved sale or online order. */
+  updatedAt: string | null;
+};
 
-export function calculateDashboardSales(
-  allRows: CurrencyRow[],
-  increases: ProductIncrease[],
-  sellingEntries: SellingEntry[],
-  hasExcludedRecords = false,
-): DashboardSalesSummary {
-  const activeRows = allRows.filter(row => row.active);
-  const increaseById = new Map(increases.map(item => [item.sourceId, item.increaseInr]));
-  const saleById = new Map(sellingEntries.map(item => [item.sourceId, item]));
-  const rows = activeRows.map(row => {
-    const sale = saleById.get(row.id);
-    const directSold = sale?.soldCount ?? 0;
-    const retailerSold = sale?.retailerSoldCount ?? 0;
-    const sold = directSold + retailerSold;
-    const price = increaseById.get(row.id);
-    const directCollected = directSold > 0 && price === undefined ? null : (price ?? 0) * directSold;
-    const retailerPrice = sale?.retailerAmountInr;
-    const retailerCollected = retailerSold > 0 && retailerPrice === undefined ? null : (retailerPrice ?? 0) * retailerSold;
+/** The one sales calculation for every staff page. The shop and the database checks use shop_stock() in 005_order_stock.sql, which must agree. */
+export function calculateProductSales(rows: CurrencyRow[], increases: ProductIncrease[], entries: SellingEntry[], online: OnlineSale[] | null): ProductSales[] {
+  const prices = new Map(increases.map(item => [item.sourceId, item.increaseInr]));
+  const entryById = new Map(entries.map(item => [item.sourceId, item]));
+  return rows.map(row => {
+    const entry = entryById.get(row.id);
+    const code = productCode(row.id);
+    const orders = (online ?? []).filter(item => item.code === code);
+    const manual = entry?.soldCount ?? 0;
+    const retailer = entry?.retailerSoldCount ?? 0;
+    const onlineSold = orders.reduce((total, item) => total + item.sold, 0);
+    const onlineInr = orders.reduce((total, item) => total + item.amountInr, 0);
+    const value = (count: number, price: number | undefined) => count === 0 ? 0 : price === undefined ? null : count * price;
+    const manualInr = value(manual, prices.get(row.id));
+    const retailerInr = value(retailer, entry?.retailerAmountInr);
+    const sold = manual + retailer + onlineSold;
+    const times = [entry?.updatedAt, ...orders.map(item => item.lastOrderedAt)].filter((time): time is string => Boolean(time));
     return {
-      row,
-      sold,
-      retailerSold,
-      collected: directCollected === null || retailerCollected === null ? null : directCollected + retailerCollected,
-      updatedAt: sale?.updatedAt ?? row.date,
-      hasLog: Boolean(sale),
+      row, manual, retailer, online: onlineSold, sold, left: Math.max(0, row.productCount - sold),
+      manualInr, retailerInr, onlineInr, collected: manualInr === null || retailerInr === null ? null : manualInr + retailerInr + onlineInr,
+      updatedAt: times.sort((a, b) => Date.parse(b) - Date.parse(a))[0] ?? null,
     };
-  }).sort((left, right) => Date.parse(right.row.date) - Date.parse(left.row.date));
-  const collectionComplete = !hasExcludedRecords && rows.every(item => item.collected !== null);
+  });
+}
+
+/** Null means unknown: a total that leaves something out must not look like a real one. */
+export type SalesTotals = { manual: number; retailer: number; online: number | null; sold: number | null; available: number | null; collected: number | null };
+
+/** Archived products keep their past sales; only active ones count as available. */
+export function totalSales(products: ProductSales[], onlineKnown: boolean, hasExcludedRecords = false): SalesTotals {
+  const sum = (read: (item: ProductSales) => number) => products.reduce((total, item) => total + read(item), 0);
   return {
-    rows,
-    sold: rows.reduce((total, item) => total + item.sold, 0),
-    available: rows.reduce((total, item) => {
-      return total + Math.max(0, item.row.productCount - item.sold);
-    }, 0),
-    collected: collectionComplete ? rows.reduce((total, item) => total + (item.collected ?? 0), 0) : null,
+    manual: sum(item => item.manual), retailer: sum(item => item.retailer),
+    online: onlineKnown ? sum(item => item.online) : null,
+    sold: onlineKnown ? sum(item => item.sold) : null,
+    available: onlineKnown ? sum(item => item.row.active ? item.left : 0) : null,
+    collected: onlineKnown && !hasExcludedRecords && products.every(item => item.collected !== null) ? sum(item => item.collected ?? 0) : null,
   };
 }
 
+export const countOrDash = (value: number | null) => value === null ? '—' : value.toLocaleString('en-IN');
+export const salesSplit = (totals: Pick<SalesTotals, 'manual' | 'retailer' | 'online'>) => `Manual ${countOrDash(totals.manual)} · Retailer ${countOrDash(totals.retailer)} · Online ${countOrDash(totals.online)}`;
+export const deletedNote = (units: number) => units ? `Not counted: ${units.toLocaleString('en-IN')} sold ${units === 1 ? 'unit' : 'units'} of deleted products.` : '';
+
+export type DashboardSalesSummary = SalesTotals & { rows: ProductSales[] };
+
+export function calculateDashboardSales(
+  rows: CurrencyRow[],
+  increases: ProductIncrease[],
+  sellingEntries: SellingEntry[],
+  online: OnlineSale[] | null,
+  hasExcludedRecords = false,
+): DashboardSalesSummary {
+  const products = calculateProductSales(rows, increases, sellingEntries, online).filter(item => item.row.active || item.sold > 0)
+    .sort((left, right) => Date.parse(right.row.date) - Date.parse(left.row.date));
+  return { rows: products, ...totalSales(products, online !== null, hasExcludedRecords) };
+}
+
 export type CompanyGrowthSummary = {
-  soldUnits: number;
-  retailerSoldUnits: number;
+  totals: SalesTotals;
   revenue: number | null;
   retailerRevenue: number | null;
+  onlineRevenue: number | null;
   cogs: number | null;
   grossProfit: number | null;
   operatingExpenses: number | null;
@@ -53,7 +82,7 @@ export type CompanyGrowthSummary = {
   netProfit: number | null;
   grossMargin: number | null;
   netMargin: number | null;
-  stock: number;
+  products: ProductSales[];
   retailerRows: { row: CurrencyRow; amount: number | null; count: number }[];
 };
 
@@ -61,75 +90,33 @@ export function calculateCompanyGrowth(input: {
   rows: CurrencyRow[];
   increases: ProductIncrease[];
   sales: SellingEntry[];
+  online: OnlineSale[] | null;
   rate: CurrencyRateSnapshot | null;
   operatingExpenses: number | null;
   ledgerExpenses: number | null;
   hasExcludedRecords: boolean;
 }): CompanyGrowthSummary {
-  const active = input.rows.filter(row => row.active);
-  const prices = new Map(input.increases.map(item => [item.sourceId, item.increaseInr]));
-  const sales = new Map(input.sales.map(item => [item.sourceId, item]));
-  let soldUnits = 0;
-  let retailerSoldUnits = 0;
-  let revenue = 0;
-  let retailerRevenue = 0;
-  let revenueComplete = !input.hasExcludedRecords;
-  let retailerRevenueComplete = !input.hasExcludedRecords;
-  let costOfGoods = 0;
-  let hasSoldUnits = false;
-  const retailerRows: CompanyGrowthSummary['retailerRows'] = [];
-
-  for (const row of active) {
-    const sale = sales.get(row.id);
-    const directCount = sale?.soldCount ?? 0;
-    const retailCount = sale?.retailerSoldCount ?? 0;
-    const companyPrice = prices.get(row.id);
-    const retailerPrice = sale?.retailerAmountInr;
-    soldUnits += directCount + retailCount;
-    retailerSoldUnits += retailCount;
-    hasSoldUnits ||= directCount + retailCount > 0;
-    if (directCount > 0) {
-      if (companyPrice === undefined) revenueComplete = false;
-      else revenue += directCount * companyPrice;
-    }
-    if (retailCount > 0) {
-      if (retailerPrice === undefined) {
-        retailerRevenueComplete = false;
-        revenueComplete = false;
-      } else {
-        retailerRevenue += retailCount * retailerPrice;
-      }
-    }
-    if (input.rate) costOfGoods += row.usd * input.rate.usdToInr * (directCount + retailCount);
-    const hasRetailData = retailerPrice !== undefined || retailCount > 0;
-    if (hasRetailData) retailerRows.push({ row, amount: retailerPrice ?? null, count: retailCount });
-  }
-
-  const revenueKnown = revenueComplete;
-  const retailerRevenueKnown = retailerRevenueComplete;
-  const cogsKnown = !input.hasExcludedRecords && (!hasSoldUnits || input.rate !== null);
-  const revenueValue = revenueKnown ? revenue + retailerRevenue : null;
-  const retailerRevenueValue = retailerRevenueKnown ? retailerRevenue : null;
-  const cogsValue = cogsKnown ? costOfGoods : null;
-  const grossProfit = revenueValue !== null && cogsValue !== null ? revenueValue - cogsValue : null;
+  const { rate, hasExcludedRecords } = input;
+  const products = calculateProductSales(input.rows, input.increases, input.sales, input.online);
+  const totals = totalSales(products, input.online !== null, hasExcludedRecords);
+  const revenue = totals.collected;
+  const retailerRevenue = hasExcludedRecords || products.some(item => item.retailerInr === null) ? null : products.reduce((total, item) => total + (item.retailerInr ?? 0), 0);
+  const onlineRevenue = hasExcludedRecords || input.online === null ? null : products.reduce((total, item) => total + item.onlineInr, 0);
+  const cogsKnown = !hasExcludedRecords && totals.sold !== null && (totals.sold === 0 || rate !== null);
+  const cogs = cogsKnown ? products.reduce((total, item) => total + item.row.usd * (rate?.usdToInr ?? 0) * item.sold, 0) : null;
+  const grossProfit = revenue !== null && cogs !== null ? revenue - cogs : null;
   const netProfit = grossProfit !== null && input.operatingExpenses !== null ? grossProfit - input.operatingExpenses : null;
-  const grossMargin = revenueValue !== null && revenueValue !== 0 && grossProfit !== null ? grossProfit / revenueValue * 100 : null;
-  const netMargin = revenueValue !== null && revenueValue !== 0 && netProfit !== null ? netProfit / revenueValue * 100 : null;
-  const stock = active.reduce((sum, row) => sum + Math.max(0, row.productCount - (sales.get(row.id)?.soldCount ?? 0) - (sales.get(row.id)?.retailerSoldCount ?? 0)), 0);
+  const amounts = new Map(input.sales.map(item => [item.sourceId, item.retailerAmountInr]));
 
   return {
-    soldUnits,
-    retailerSoldUnits,
-    revenue: revenueValue,
-    retailerRevenue: retailerRevenueValue,
-    cogs: cogsValue,
-    grossProfit,
+    totals, revenue, retailerRevenue, onlineRevenue, cogs, grossProfit,
     operatingExpenses: input.operatingExpenses,
     ledgerExpenses: input.ledgerExpenses,
     netProfit,
-    grossMargin,
-    netMargin,
-    stock,
-    retailerRows,
+    grossMargin: revenue && grossProfit !== null ? grossProfit / revenue * 100 : null,
+    netMargin: revenue && netProfit !== null ? netProfit / revenue * 100 : null,
+    products,
+    retailerRows: products.filter(item => item.retailer > 0 || item.row.active && amounts.get(item.row.id) !== undefined)
+      .map(item => ({ row: item.row, amount: amounts.get(item.row.id) ?? null, count: item.retailer })),
   };
 }

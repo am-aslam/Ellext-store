@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { randomUUID } from 'node:crypto';
 import { getCurrentUser, mutateSharedDashboardRow, readSharedDashboardForBrowser, readSharedDashboardOverview, SharedDashboardConflictError, writeSharedDashboardValue } from '@/lib/auth';
+import { readOnlineSales } from '@/lib/commerce/order-data';
 import { SharedRowMutationError } from '@/lib/shared-row-mutation';
 import { getStoredRowValidationIssue, isStoredCurrencyRate, isStoredCurrencyRows, isStoredProductIncreases, isStoredSellingEntries, productPhotoLink, storageKeys } from '@/lib/storage';
 
@@ -40,6 +41,13 @@ const validators: Record<string, (value: unknown) => boolean> = {
   [storageKeys.productCategories]: (value): boolean => Array.isArray(value) && value.every(item => typeof item === 'string' && item.trim().length > 0 && item.length <= 80),
 };
 
+const readOnline = async () => ({ [storageKeys.onlineSales]: { value: await readOnlineSales(), revision: null, storageMode: 'supabase' } });
+async function readForBrowser(keys: string[], requestId: string): Promise<Record<string, unknown>> {
+  const stored = keys.filter(key => key !== storageKeys.onlineSales);
+  const [saved, online] = await Promise.all([stored.length ? readSharedDashboardForBrowser(stored, requestId) : {}, stored.length < keys.length ? readOnline() : {}]);
+  return { ...saved, ...online };
+}
+
 export async function GET(request: Request) {
   const requestId = randomUUID();
   const startedAt = performance.now();
@@ -67,8 +75,8 @@ export async function GET(request: Request) {
   if (params.get('view') === 'overview') {
     keys = [storageKeys.currencyRows, storageKeys.productIncreases, storageKeys.sellingEntries];
     try {
-      const snapshots = await readSharedDashboardOverview(requestId);
-      return respond({ snapshots });
+      const [saved, online] = await Promise.all([readSharedDashboardOverview(requestId), readOnline()]);
+      return respond({ snapshots: { ...saved, ...online } });
     } catch (error) {
       status = error instanceof Error && error.name === 'TimeoutError' ? 504 : 503;
       failureCategory = status === 504 ? 'timeout' : 'storage_unavailable';
@@ -78,13 +86,13 @@ export async function GET(request: Request) {
   }
   keys = params.get('keys')?.split(',').filter(Boolean) ?? [params.get('key') || ''];
   keys = Array.from(new Set(keys));
-  if (!keys.length || keys.some(key => !validators[key])) { status = 400; failureCategory = 'invalid_key'; log(); return NextResponse.json({ error: 'Unknown shared data key.' }, { status }); }
+  if (!keys.length || keys.some(key => !validators[key] && key !== storageKeys.onlineSales)) { status = 400; failureCategory = 'invalid_key'; log(); return NextResponse.json({ error: 'Unknown shared data key.' }, { status }); }
   try {
     if (keys.length === 1 && !params.has('keys')) {
-      const snapshot = (await readSharedDashboardForBrowser(keys, requestId))[keys[0]];
+      const snapshot = (await readForBrowser(keys, requestId))[keys[0]];
       return respond(snapshot);
     }
-    const snapshots = await readSharedDashboardForBrowser(keys, requestId);
+    const snapshots = await readForBrowser(keys, requestId);
     return respond({ snapshots });
   } catch (error) {
     status = error instanceof Error && error.name === 'TimeoutError' ? 504 : 503;

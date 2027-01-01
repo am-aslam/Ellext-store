@@ -23,9 +23,9 @@ function load(relativePath, mocks = {}) {
 
 const PHONE = '919800000001';
 const user = { id: 'staff-1', name: 'Staff', email: 'staff@example.invalid', role: 'admin' };
-let rows, down, currentUser, logs, beforeUpdate;
+let rows, down, currentUser, logs, beforeUpdate, unitsLeft;
 
-/** A small in-memory stand-in for the Supabase client. The real table rules are tested in whatsapp-inbox-db.test.cjs. */
+/** A small in-memory stand-in for the Supabase client. The real table rules are tested in whatsapp-inbox-db.test.cjs and order-stock-db.test.cjs. */
 function from(name) {
   const filters = [];
   let action = 'read', values, single = false, countOnly = false, newestFirst = false;
@@ -33,6 +33,8 @@ function from(name) {
     if (down) return { data: null, count: null, error: { code: '42P01', message: PHONE } };
     if (action === 'insert') {
       if (rows.shop_orders.some(row => row.message_id === values.message_id && row.status !== 'cancelled')) return { data: null, error: { code: '23505' } };
+      const short = values.items.filter(item => item.quantity > unitsLeft).map(({ code }) => ({ code, left: unitsLeft }));
+      if (short.length) return { data: null, error: { code: 'EX001', details: JSON.stringify(short) } };
       const row = { id: randomUUID(), number: 1001 + rows.shop_orders.length, status: 'new', courier: null, tracking_id: null, opened_at: null, created_at: '2026-12-31T10:00:00Z', ...values };
       rows.shop_orders.push(row);
       return { data: row, error: null };
@@ -77,7 +79,7 @@ const newOrder = async () => (await send(form(message())))[1].id;
 const shipping = { status: 'shipped', courier: 'bluedart', trackingId: 'bd 1234567' };
 
 const originalError = console.error;
-beforeEach(() => { rows = { shop_orders: [], wa_messages: [] }; down = false; currentUser = user; logs = []; beforeUpdate = null; console.error = (...args) => logs.push(args.join(' ')); });
+beforeEach(() => { rows = { shop_orders: [], wa_messages: [] }; down = false; unitsLeft = Infinity; currentUser = user; logs = []; beforeUpdate = null; console.error = (...args) => logs.push(args.join(' ')); });
 afterEach(() => { console.error = originalError; });
 
 test('signed-out visitors cannot create or change orders', async () => {
@@ -118,7 +120,14 @@ test('a cart becomes one order, and staff can only order what the customer asked
   assert.deepEqual(rows.shop_orders[0].items.map(item => [item.name, item.quantity, item.priceInr]), [['Solitaire Ring', 2, 1299], ['Bangle', 1, 500]]);
 });
 
-test('orders move one step at a time, and shipping needs a courier and tracking ID', async () => {
+test('an order for more than is left is refused, and staff see which product and how many are left', async () => {
+  unitsLeft = 1;
+  const [status, { error }] = await send(form(message()));
+  assert.deepEqual([status, error], [409, 'Not enough stock. Solitaire Ring: 1 left. Nothing was saved.']);
+  assert.deepEqual(rows.shop_orders, []);
+});
+
+test('orders move one step at a time,and shipping needs a courier and tracking ID', async () => {
   const id = await newOrder();
   assert.equal((await patch(id, { status: 'packed' }))[0], 409);
   assert.equal((await patch(id, { courier: 'dtdc', trackingId: 'D1234567' }))[0], 409, 'no tracking ID before shipping');

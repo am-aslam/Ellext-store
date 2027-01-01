@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { cookies } from 'next/headers';
 import { productPhotoLink, storageKeys, type SharedRowSnapshotKey } from '@/lib/storage';
-import { mutateSharedRowWithStore, photoDigest, reconcileAmbiguousSnapshotWrite, SharedDashboardConflictError, withPhotoLinks, type SharedRowOperation } from '@/lib/shared-row-mutation';
+import { mutateSharedRowWithStore, photoDigest, reconcileAmbiguousSnapshotWrite, SharedDashboardConflictError, SharedRowMutationError, withPhotoLinks, type SharedRowOperation } from '@/lib/shared-row-mutation';
 export { SharedDashboardConflictError } from '@/lib/shared-row-mutation';
 
 export type UserRole = 'super_admin' | 'admin';
@@ -572,6 +572,9 @@ export async function writeSharedDashboardValue(storageKey: string, payload: unk
         : client.from('dashboard_shared_state').update({ payload, updated_at: revision }).eq('storage_key', storageKey).eq('updated_at', expectedRevision).select('updated_at').maybeSingle();
       const { data, error } = await query;
       if (error?.code === '23505') throw new SharedDashboardConflictError('Shared data changed in another session. Refresh this page and retry your edit.');
+      // Raised by the stock check in 005_order_stock.sql.
+      if (error?.code === 'EX001') throw new SharedRowMutationError(`That is ${error.details} more than you have left, counting online orders, manual sales and retailer sales. Nothing was saved.`, 'snapshot_integrity', 422, undefined, undefined, 'not_enough_stock');
+      if (error?.code === 'EX003') throw new SharedRowMutationError('This product has sales or orders, so it cannot be deleted. Archive it instead. Nothing was changed.', 'snapshot_integrity', 422, undefined, undefined, 'product_has_sales');
       if (error) throw sharedDashboardApiError('save', error);
       if (!data) throw new SharedDashboardConflictError('Shared data changed in another session. Refresh this page and retry your edit.');
       const savedRevision = data.updated_at;

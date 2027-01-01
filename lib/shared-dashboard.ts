@@ -1,8 +1,9 @@
-import { getStoredRowValidationIssue, isStoredCurrencyRate, isStoredCurrencyRows, isStoredProductIncreases, isStoredSellingEntries, productPhotoLink, readVersioned, readVersionedRaw, storageKeys, writeVersioned, type CurrencyRow, type ProductIncrease, type SellingEntry, type SharedRowSnapshotKey } from './storage';
+import { getStoredRowValidationIssue, isStoredCurrencyRate, isStoredCurrencyRows, isStoredOnlineSales, isStoredProductIncreases, isStoredSellingEntries, productPhotoLink, readVersioned, readVersionedRaw, storageKeys, writeVersioned, type CurrencyRow, type OnlineSale, type ProductIncrease, type SellingEntry, type SharedRowSnapshotKey } from './storage';
+import { productCode } from './commerce/listing';
 import { fetchWithDataLoading } from './data-fetch';
 import { setSharedDataDiagnostics, type SharedDataDiagnostic } from './shared-data-diagnostics';
 
-export { getSharedDataDiagnostics } from './shared-data-diagnostics';
+export { blocksTotals, getSharedDataDiagnostics } from './shared-data-diagnostics';
 
 export const sharedDashboardKeys = [
   storageKeys.currencyRows,
@@ -10,6 +11,7 @@ export const sharedDashboardKeys = [
   storageKeys.productIncreases,
   storageKeys.sellingEntries,
   storageKeys.productCategories,
+  storageKeys.onlineSales,
 ] as const;
 export type SharedDashboardKey = typeof sharedDashboardKeys[number];
 
@@ -20,7 +22,7 @@ const MAX_SHARED_API_BODY_BYTES = 4 * 1024 * 1024;
 type SharedRowKey = typeof storageKeys.currencyRows | typeof storageKeys.productIncreases | typeof storageKeys.sellingEntries;
 type SharedRow = CurrencyRow | ProductIncrease | SellingEntry;
 
-export type DashboardOverview = { rows: CurrencyRow[]; increases: ProductIncrease[]; sales: SellingEntry[]; validationIssues: SharedDataDiagnostic[] };
+export type DashboardOverview = { rows: CurrencyRow[]; increases: ProductIncrease[]; sales: SellingEntry[]; online: OnlineSale[]; deletedUnits: number; validationIssues: SharedDataDiagnostic[] };
 
 function rowIdentity(key: SharedRowSnapshotKey, value: unknown): string | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -57,7 +59,7 @@ export function sanitizeSharedRowArray(key: SharedRowSnapshotKey, value: unknown
 }
 
 /** Filter only invalid/ambiguous records for display and math; never writes these filtered arrays to the shared source. */
-export function reconcileSharedReferences(rows: CurrencyRow[], increases: ProductIncrease[], sales: SellingEntry[], options: { rateAvailable?: boolean; validatePrices?: boolean } = {}) {
+export function reconcileSharedReferences(rows: CurrencyRow[], increases: ProductIncrease[], sales: SellingEntry[], options: { rateAvailable?: boolean; validatePrices?: boolean; online?: OnlineSale[] | null } = {}) {
   const diagnostics: SharedDataDiagnostic[] = [];
   const rowById = new Map(rows.map(row => [row.id, row]));
   const eligibleIncreases = increases.filter((item, recordIndex) => {
@@ -88,7 +90,10 @@ export function reconcileSharedReferences(rows: CurrencyRow[], increases: Produc
     return true;
   });
   setSharedDataDiagnostics('shared-references', diagnostics);
-  return { rows, increases: eligibleIncreases, sales: eligibleSales, diagnostics };
+  const codes = new Set(rows.map(row => productCode(row.id)));
+  const deletedUnits = sales.reduce((total, sale) => rowById.has(sale.sourceId) ? total : total + sale.soldCount + (sale.retailerSoldCount ?? 0), 0)
+    + (options.online ?? []).reduce((total, item) => codes.has(item.code) ? total : total + item.sold, 0);
+  return { rows, increases: eligibleIncreases, sales: eligibleSales, diagnostics, deletedUnits };
 }
 
 function prepareSharedValue(key: SharedDashboardKey, value: unknown, validate: (value: unknown) => boolean): { value: unknown; issues: SharedDataDiagnostic[] } {
@@ -130,11 +135,12 @@ export async function loadDashboardOverview(signal?: AbortSignal): Promise<Dashb
   const rowSnapshot = rowResult.value;
   const increaseSnapshot = increaseResult.value;
   const salesSnapshot = salesResult.value;
-  if (!isStoredCurrencyRows(rowSnapshot) || !isStoredProductIncreases(increaseSnapshot) || !isStoredSellingEntries(salesSnapshot)) {
+  const online = result.snapshots[storageKeys.onlineSales]?.value;
+  if (!isStoredCurrencyRows(rowSnapshot) || !isStoredProductIncreases(increaseSnapshot) || !isStoredSellingEntries(salesSnapshot) || !isStoredOnlineSales(online)) {
     throw new Error('Shared dashboard data failed validation.');
   }
-  const reconciled = reconcileSharedReferences(rowSnapshot, increaseSnapshot, salesSnapshot);
-  return { ...reconciled, validationIssues: [
+  const reconciled = reconcileSharedReferences(rowSnapshot, increaseSnapshot, salesSnapshot, { online });
+  return { ...reconciled, online, validationIssues: [
     ...rowResult.issues,
     ...increaseResult.issues,
     ...salesResult.issues,
@@ -143,6 +149,8 @@ export async function loadDashboardOverview(signal?: AbortSignal): Promise<Dashb
 }
 
 function preserveForRecovery(key: SharedDashboardKey, value: unknown) {
+  // Added up from the orders, so there is no edit to recover.
+  if (key === storageKeys.onlineSales) return;
   // Keep a dated, non-overwriting recovery copy. Never promote browser data
   // into the shared store just because the server has no snapshot.
   const timestamp = Date.now();
@@ -229,6 +237,11 @@ export function loadSharedDashboardValue<T>(
   sharedReadQueue.set(key, request);
   return request.finally(() => { if (sharedReadQueue.get(key) === request) sharedReadQueue.delete(key); });
 }
+
+export const onlineUnavailable = 'Online orders could not be loaded, so totals are hidden. Refresh to try again.';
+/** Null when the orders cannot be loaded: an older copy would show too few sales. */
+export const loadOnlineSales = (signal?: AbortSignal): Promise<OnlineSale[] | null> => loadSharedDashboardValue(storageKeys.onlineSales, isStoredOnlineSales, signal).catch(() => null);
+export const readCachedOnlineSales = () => readCachedSharedDashboardValue(storageKeys.onlineSales, isStoredOnlineSales);
 
 /** Read a browser cache without rewriting it; row datasets are validated record by record. */
 export function readCachedSharedDashboardValue<T>(key: SharedDashboardKey, validate: (value: unknown) => value is T): T | null {

@@ -4,8 +4,9 @@ import Image from 'next/image';
 import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowLeftRight, Check, LockKeyhole, Pencil, Percent, Share2, UnlockKeyhole } from 'lucide-react';
-import { isStoredPhoto, isStoredCurrencyRate, isStoredCurrencyRows, isStoredProductIncreases, isStoredSellingEntries, storageKeys, type CurrencyRateSnapshot, type CurrencyRow, type ProductIncrease, type SellingEntry } from '@/lib/storage';
-import { loadSharedDashboardValue, readCachedSharedDashboardValue, reconcileSharedReferences, saveSharedDashboardRow } from '@/lib/shared-dashboard';
+import { isStoredPhoto, isStoredCurrencyRate, isStoredCurrencyRows, isStoredProductIncreases, isStoredSellingEntries, storageKeys, type CurrencyRateSnapshot, type CurrencyRow, type OnlineSale, type ProductIncrease, type SellingEntry } from '@/lib/storage';
+import { loadOnlineSales, loadSharedDashboardValue, readCachedOnlineSales, readCachedSharedDashboardValue, reconcileSharedReferences, saveSharedDashboardRow } from '@/lib/shared-dashboard';
+import { calculateProductSales } from '@/lib/financial-calculations';
 import { shopLink } from '@/lib/commerce/listing';
 import { productShareText, shareProductWithImage } from '@/lib/product-share';
 
@@ -15,6 +16,7 @@ const formatDate = (date: string) => new Intl.DateTimeFormat('en-IN', { day: '2-
 export default function ProductPercentagePage() {
   const [sourceRows, setSourceRows] = useState<CurrencyRow[]>([]);
   const [sellingEntries, setSellingEntries] = useState<SellingEntry[]>([]);
+  const [online, setOnline] = useState<OnlineSale[] | null>(null);
   const [rate, setRate] = useState<CurrencyRateSnapshot | null>(null);
   const [increases, setIncreases] = useState<ProductIncrease[]>([]);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -30,21 +32,22 @@ export default function ProductPercentagePage() {
       try { return await loadSharedDashboardValue(key, validate) ?? fallback; }
       catch { if (active) setNotice('Shared company data is unavailable. Device data was preserved for recovery; reconnect before editing shared records.'); return readCachedSharedDashboardValue(key, validate) ?? fallback; }
     };
-    const show = (rows: CurrencyRow[], savedRate: CurrencyRateSnapshot | null, savedIncreases: ProductIncrease[], savedSellingEntries: SellingEntry[]) => {
-      const safeRead = reconcileSharedReferences(rows, savedIncreases, savedSellingEntries, { rateAvailable: savedRate !== null });
-      setSourceRows(safeRead.rows); setRate(savedRate); setIncreases(safeRead.increases); setSellingEntries(safeRead.sales);
+    const show = (rows: CurrencyRow[], savedRate: CurrencyRateSnapshot | null, savedIncreases: ProductIncrease[], savedSellingEntries: SellingEntry[], savedOnline: OnlineSale[] | null) => {
+      const safeRead = reconcileSharedReferences(rows, savedIncreases, savedSellingEntries, { rateAvailable: savedRate !== null, online: savedOnline });
+      setOnline(savedOnline); setSourceRows(safeRead.rows); setRate(savedRate); setIncreases(safeRead.increases); setSellingEntries(safeRead.sales);
     };
     // Show this browser's saved copy at once; the page stays locked until the server answers.
-    show(readCachedSharedDashboardValue(storageKeys.currencyRows, isStoredCurrencyRows) ?? [], readCachedSharedDashboardValue(storageKeys.currencyRate, isStoredCurrencyRate), readCachedSharedDashboardValue(storageKeys.productIncreases, isStoredProductIncreases) ?? [], readCachedSharedDashboardValue(storageKeys.sellingEntries, isStoredSellingEntries) ?? []);
+    show(readCachedSharedDashboardValue(storageKeys.currencyRows, isStoredCurrencyRows) ?? [], readCachedSharedDashboardValue(storageKeys.currencyRate, isStoredCurrencyRate), readCachedSharedDashboardValue(storageKeys.productIncreases, isStoredProductIncreases) ?? [], readCachedSharedDashboardValue(storageKeys.sellingEntries, isStoredSellingEntries) ?? [], readCachedOnlineSales());
     void (async () => {
-      const [rows, savedRate, savedIncreases, savedSellingEntries] = await Promise.all([
+      const [rows, savedRate, savedIncreases, savedSellingEntries, savedOnline] = await Promise.all([
         load(storageKeys.currencyRows, isStoredCurrencyRows, [] as CurrencyRow[]),
         load(storageKeys.currencyRate, isStoredCurrencyRate, null),
         load(storageKeys.productIncreases, isStoredProductIncreases, [] as ProductIncrease[]),
         load(storageKeys.sellingEntries, isStoredSellingEntries, [] as SellingEntry[]),
+        loadOnlineSales(),
       ]);
       if (!active) return;
-      show(rows, savedRate, savedIncreases, savedSellingEntries);
+      show(rows, savedRate, savedIncreases, savedSellingEntries, savedOnline);
       setLoaded(true);
     })();
     return () => { active = false; };
@@ -57,7 +60,7 @@ export default function ProductPercentagePage() {
 
   const rows = useMemo(() => sourceRows.filter(row => row.active), [sourceRows]);
   const increaseMap = useMemo(() => new Map(increases.map(item => [item.sourceId, item])), [increases]);
-  const soldMap = useMemo(() => new Map(sellingEntries.map(item => [item.sourceId, (item.soldCount ?? 0) + (item.retailerSoldCount ?? 0)])), [sellingEntries]);
+  const leftMap = useMemo(() => new Map(calculateProductSales(sourceRows, increases, sellingEntries, online).map(item => [item.row.id, item.left])), [sourceRows, increases, sellingEntries, online]);
   const beginEdit = (row: CurrencyRow) => {
     const saved = increaseMap.get(row.id);
     setEditingIds(current => current.includes(row.id) ? current : [...current, row.id]);
@@ -95,7 +98,8 @@ export default function ProductPercentagePage() {
   };
   const shareProductOnWhatsApp = async (row: CurrencyRow, sellingPrice: number) => {
     if (!Number.isFinite(sellingPrice) || sellingPrice <= 0) { setNotice('Save a valid selling price before sharing this product.'); return; }
-    const available = row.active && Math.max(0, row.productCount - (soldMap.get(row.id) ?? 0)) > 0;
+    if (!online) { setNotice('Online orders could not be loaded, so the stock is unknown. Refresh before sharing this product.'); return; }
+    const available = row.active && (leftMap.get(row.id) ?? 0) > 0;
     const shop = shopLink({ id: row.id, active: row.active, priceInr: increaseMap.get(row.id)?.increaseInr, sharedPriceInr: sellingPrice, available, hasPhoto: isStoredPhoto(row.image) });
     const message = productShareText({ category: row.category, description: row.description, price: formatMoney(sellingPrice), available, ...('link' in shop && { link: shop.link }) });
     try {

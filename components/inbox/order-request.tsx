@@ -34,14 +34,14 @@ export function OrderRequestCard({ conversationId, messageId, request, order, ca
         // Staff read this and press Send themselves.
         if (!drafts[conversationId]?.trim()) setDraft(conversationId, `Thank you! Your order number is ${result.number}. Track it here with your phone number: ${window.location.origin}/shop/track`);
         refresh(); recount();
-      } else setError(result.error);
+      } else { setError(result.error); if (response.status === 409) refresh(); }
     } catch { setError('The order could not be saved. Check your connection and try again; it will not be created twice.'); }
     setBusy(false);
   };
 
   return <div className="inbox-request">
     <ul className="inbox-request-lines">
-      {request.items.map(item => <li key={item.code}><Image src={item.image} alt="" width={64} height={64} unoptimized /><div><b>{item.name}</b><span>{item.quantity} × {formatInr(item.priceInr)}</span></div></li>)}
+      {request.items.map(item => <li key={item.code}><Image src={item.image} alt="" width={64} height={64} unoptimized /><div><b>{item.name}</b><span>{item.quantity} × {formatInr(item.priceInr)}</span>{!order && (item.left !== null && item.left < item.quantity ? <strong className="order-form-error">Only {item.left} left</strong> : <span>{item.left === null ? 'Stock unknown' : `${item.left} left`}</span>)}</div></li>)}
       {request.missing.length > 0 && <li>Not in the shop any more: {request.missing.join(', ')}</li>}
     </ul>
     {order ? <Link href={`/orders/${order.id}`} className="orders-secondary">{order.number}<OrderStatusBadge status={order.status} /></Link>
@@ -51,7 +51,7 @@ export function OrderRequestCard({ conversationId, messageId, request, order, ca
       <form className="order-form" onSubmit={submit}>
         {items.map(item => <fieldset key={item.code} className="order-form-item"><legend>{item.name}</legend>
           <div className="order-form-pair">
-            <label>Quantity<input name={`quantity-${item.code}`} type="number" required min={1} max={100} step={1} defaultValue={item.quantity} /></label>
+            <label>Quantity{item.left !== null && ` (${item.left} left)`}<input name={`quantity-${item.code}`} type="number" required min={1} max={100} step={1} defaultValue={item.quantity} /></label>
             <label>Price each (₹)<input name={`price-${item.code}`} type="number" required min={0.01} max={10_000_000} step={0.01} defaultValue={item.priceInr} /></label>
           </div>
           {items.length > 1 && <button type="button" className="orders-secondary" onClick={() => setIncluded(included.filter(code => code !== item.code))}>Leave out</button>}

@@ -10,20 +10,16 @@ type Row = { id: string; name: string; category: string; price: number | null; a
 const SHOP_PRODUCTS = `
   WITH item AS (
     SELECT storage_key, item, position FROM public.dashboard_shared_state, jsonb_array_elements(payload) WITH ORDINALITY AS list(item, position)
-    WHERE storage_key IN ('ellextstore:v1:currency-rows', 'ellextstore:v1:product-increases', 'ellextstore:v1:selling-entries')
+    WHERE storage_key IN ('ellextstore:v1:currency-rows', 'ellextstore:v1:product-increases')
   ), price AS (
     SELECT item->>'sourceId' AS id, max((item->>'increaseInr')::numeric) AS price FROM item
     WHERE storage_key = 'ellextstore:v1:product-increases' AND jsonb_typeof(item->'increaseInr') = 'number' GROUP BY 1
-  ), sold AS (
-    SELECT item->>'sourceId' AS id, sum(CASE WHEN jsonb_typeof(item->'soldCount') = 'number' THEN (item->>'soldCount')::numeric ELSE 0 END
-      + CASE WHEN jsonb_typeof(item->'retailerSoldCount') = 'number' THEN (item->>'retailerSoldCount')::numeric ELSE 0 END) AS sold FROM item
-    WHERE storage_key = 'ellextstore:v1:selling-entries' GROUP BY 1
   )
   SELECT item->>'id' AS id, trim(item->>'description') AS name, COALESCE(NULLIF(trim(item->>'category'), ''), 'Other') AS category,
     price.price::float8 AS price, item->'active' = 'true'::jsonb AS active,
-    CASE WHEN jsonb_typeof(item->'productCount') = 'number' THEN (item->>'productCount')::numeric > COALESCE(sold.sold, 0) ELSE false END AS available,
+    COALESCE(stock.units_left > 0, false) AS available,
     CASE WHEN left(item->>'image', 40) ~* '^data:image/(jpeg|png|webp|gif|avif|bmp);base64,' THEN encode(sha256(convert_to(item->>'image', 'UTF8')), 'hex') END AS photo
-  FROM item LEFT JOIN price ON price.id = item->>'id' LEFT JOIN sold ON sold.id = item->>'id'
+  FROM item LEFT JOIN price ON price.id = item->>'id' LEFT JOIN public.shop_stock() AS stock ON stock.product_id = item->>'id'
   WHERE storage_key = 'ellextstore:v1:currency-rows' AND item->>'id' IS NOT NULL AND trim(item->>'description') <> ''
   ORDER BY position DESC`;
 

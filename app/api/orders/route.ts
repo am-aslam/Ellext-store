@@ -33,6 +33,7 @@ export async function POST(request: Request) {
   try {
     const order = await createOrder({ messageId: body.messageId, name, phone, address, items }, user);
     if (order === 'not_found') return fail('This message is not an order for these products.', 404);
+    if ('short' in order) return fail(`Not enough stock. ${order.short.join('; ')}. Nothing was saved.`, 409);
     return NextResponse.json(order);
   } catch (error) {
     console.error('Unable to create order.', error instanceof Error ? error.message : 'unknown');

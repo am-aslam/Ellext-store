@@ -27,12 +27,14 @@ function loadTypeScript(relativePath, mocks = {}) {
 const storage = loadTypeScript('lib/storage.ts');
 const mutation = loadTypeScript('lib/shared-row-mutation.ts', { './storage': storage });
 const diagnosticsStore = loadTypeScript('lib/shared-data-diagnostics.ts');
+const listing = loadTypeScript('lib/commerce/listing.ts');
 const sharedDashboard = loadTypeScript('lib/shared-dashboard.ts', {
   './storage': storage,
+  './commerce/listing': listing,
   './data-fetch': { fetchWithDataLoading: async () => { throw new Error('not used by pure validation tests'); } },
   './shared-data-diagnostics': diagnosticsStore,
 });
-const financials = loadTypeScript('lib/financial-calculations.ts', { './storage': storage });
+const financials = loadTypeScript('lib/financial-calculations.ts', { './storage': storage, './commerce/listing': listing });
 
 class TestNextResponse extends Response {
   static json(value, init = {}) {
@@ -52,7 +54,9 @@ const auth = {
   SharedDashboardConflictError: mutation.SharedDashboardConflictError,
   writeSharedDashboardValue: async () => ({}),
 };
+let onlineOrders = async () => [];
 const route = loadTypeScript('app/api/shared-dashboard/route.ts', {
+  '@/lib/commerce/order-data': { readOnlineSales: () => onlineOrders() },
   'next/server': { NextResponse: TestNextResponse },
   'node:crypto': crypto,
   '@/lib/auth': auth,
@@ -331,14 +335,14 @@ test('financial totals use trusted values and become unavailable when excluded r
   const sale = { sourceId: product.id, soldCount: 2, retailerSoldCount: 0, updatedAt: product.date };
   const rate = { usdToInr: 80, updatedAt: product.date };
   const complete = financials.calculateCompanyGrowth({
-    rows: [product], increases: [price], sales: [sale], rate,
+    rows: [product], increases: [price], sales: [sale], online: [], rate,
     operatingExpenses: 5, ledgerExpenses: 5, hasExcludedRecords: false,
   });
   assert.equal(complete.revenue, 80);
   assert.equal(complete.cogs, 4000);
   assert.equal(complete.grossProfit, -3920);
   const partial = financials.calculateCompanyGrowth({
-    rows: [product], increases: [price], sales: [sale], rate,
+    rows: [product], increases: [price], sales: [sale], online: [], rate,
     operatingExpenses: 5, ledgerExpenses: 5, hasExcludedRecords: true,
   });
   assert.equal(partial.revenue, null);
@@ -348,7 +352,7 @@ test('financial totals use trusted values and become unavailable when excluded r
 });
 
 test('dashboard collected amount is unavailable when a sold item lacks a trusted selling price', () => {
-  const summary = financials.calculateDashboardSales([structuredClone(original)], [], [{ sourceId: original.id, soldCount: 1, updatedAt: original.date }]);
+  const summary = financials.calculateDashboardSales([structuredClone(original)], [], [{ sourceId: original.id, soldCount: 1, updatedAt: original.date }], []);
   assert.equal(summary.sold, 1);
   assert.equal(summary.collected, null);
 });
@@ -360,10 +364,59 @@ test('dashboard includes retailer collections and quantities without double coun
     [product],
     [{ sourceId: product.id, increaseInr: 100, locked: true, updatedAt: product.date }],
     [{ sourceId: product.id, soldCount: 1, retailerSoldCount: 2, retailerAmountInr: 80, updatedAt: product.date }],
+    [],
   );
   assert.equal(summary.sold, 3);
   assert.equal(summary.available, 2);
   assert.equal(summary.collected, 260);
+});
+
+const saleId = n => `0000000${n}-1111-4111-8111-111111111111`;
+const shopRow = (n, extra) => ({ ...structuredClone(original), id: saleId(n), productCount: 10, ...extra });
+const onlineSale = (n, sold, amountInr, month = '2026-12') => ({ code: `P0000000${n}`, month, sold, amountInr, lastOrderedAt: `${month}-15T10:00:00Z` });
+const salesRows = [shopRow(1), shopRow(2, { active: false }), shopRow(3, { active: false })];
+const salesPrices = [1, 2, 3].map(n => ({ sourceId: saleId(n), increaseInr: 100, locked: true, updatedAt: original.date }));
+const savedSales = [{ sourceId: saleId(1), soldCount: 1, retailerSoldCount: 2, retailerAmountInr: 80, updatedAt: original.date }, { sourceId: saleId(2), soldCount: 1, updatedAt: original.date }];
+// Product 1 was ordered at two different prices; P00000009 was deleted.
+const orders = [onlineSale(1, 2, 500), onlineSale(1, 1, 90, '2027-01'), onlineSale(9, 4, 4000)];
+
+test('online orders count at their own prices, beside manual and retailer sales', () => {
+  const [first, archived] = financials.calculateProductSales(salesRows, salesPrices, savedSales, orders);
+  assert.deepEqual([first.manual, first.retailer, first.online, first.sold, first.left], [1, 2, 3, 6, 4]);
+  assert.deepEqual([first.manualInr, first.retailerInr, first.onlineInr, first.collected], [100, 160, 590, 850]);
+  assert.equal(first.updatedAt, '2027-01-15T10:00:00Z');
+  assert.deepEqual([archived.sold, archived.collected], [1, 100]);
+  const [unpriced] = financials.calculateProductSales([shopRow(1)], [], [], [onlineSale(1, 2, 500)]);
+  assert.equal(unpriced.collected, 500, 'an order carries its own price');
+});
+
+test('Dashboard and Company Growth give the same totals, and archived products keep their sales but not their stock', () => {
+  const totals = financials.totalSales(financials.calculateProductSales(salesRows, salesPrices, savedSales, orders), true);
+  assert.deepEqual(totals, { manual: 2, retailer: 2, online: 3, sold: 7, available: 4, collected: 950 });
+  const { rows: listed, ...dashboard } = financials.calculateDashboardSales(salesRows, salesPrices, savedSales, orders);
+  const growth = financials.calculateCompanyGrowth({ rows: salesRows, increases: salesPrices, sales: savedSales, online: orders, rate: { usdToInr: 80, updatedAt: original.date }, operatingExpenses: 0, ledgerExpenses: 0, hasExcludedRecords: false });
+  assert.deepEqual([dashboard, growth.totals], [totals, totals]);
+  assert.equal(listed.length, 2, 'an archived product without sales is not listed');
+  assert.deepEqual([growth.revenue, growth.onlineRevenue, growth.retailerRevenue, growth.cogs], [950, 590, 160, 7 * 25 * 80]);
+  assert.equal(sharedDashboard.reconcileSharedReferences(salesRows, salesPrices, savedSales, { online: orders }).deletedUnits, 4);
+});
+
+test('totals are unknown, not too low, when the orders cannot be loaded', async t => {
+  const totals = financials.calculateDashboardSales(salesRows, salesPrices, savedSales, null);
+  assert.deepEqual([totals.manual, totals.retailer, totals.online, totals.sold, totals.available, totals.collected], [2, 2, null, null, null, null]);
+  assert.equal(financials.salesSplit(totals), 'Manual 2 · Retailer 2 · Online —');
+
+  const url = query => new Request(`https://example.invalid/api/shared-dashboard?${query}`);
+  const onlineKey = storage.storageKeys.onlineSales;
+  t.mock.method(console, 'info', () => {});
+  onlineOrders = async () => orders;
+  t.after(() => { onlineOrders = async () => []; });
+  assert.deepEqual((await (await route.GET(url('view=overview'))).json()).snapshots[onlineKey].value, orders);
+  assert.deepEqual((await (await route.GET(url(`key=${onlineKey}`))).json()).value, orders);
+  onlineOrders = async () => { throw new Error('Online orders could not be loaded.'); };
+  for (const query of ['view=overview', `key=${onlineKey}`]) assert.equal((await route.GET(url(query))).status, 503);
+  const save = await route.PUT(new Request('https://example.invalid/api/shared-dashboard', { method: 'PUT', body: JSON.stringify({ key: onlineKey, value: [], revision: null }) }));
+  assert.equal(save.status, 400, 'nobody can write the online totals');
 });
 
 test('retained currency image uses a digest of the server-side image', () => {
@@ -425,6 +478,7 @@ function loadClient(store, cache = {}) {
   const sent = [];
   const client = loadTypeScript('lib/shared-dashboard.ts', {
     './storage': { ...storage, readVersionedRaw: name => cache[name] ?? null, readVersioned: name => cache[name] ?? null, writeVersioned: (name, value) => { cache[name] = value; return true; } },
+    './commerce/listing': listing,
     './data-fetch': { fetchWithDataLoading: async (_url, init) => { sent.push(JSON.parse(init.body)); activeStore = store; return put(sent.at(-1)); } },
     './shared-data-diagnostics': diagnosticsStore,
   });
