@@ -1,7 +1,8 @@
 import 'server-only';
 
-import type { AppUser } from '@/lib/auth';
-import { inboxDatabase, inboxDatabaseError, isUuid } from '@/lib/whatsapp-inbox';
+import { getSupabaseAdmin, type AppUser } from '@/lib/auth';
+import type { OnlineSale } from '@/lib/storage';
+import { callInbox, inboxDatabase, inboxDatabaseError, isUuid } from '@/lib/whatsapp-inbox';
 import { canChangeStatus, couriers, orderStatusLabels, type Courier } from './orders';
 import { getShopProductByCode } from './shop-data';
 import type { Order, OrderEvent, OrderItem, OrderStatus } from './staff-types';
@@ -13,6 +14,7 @@ type OrderRow = {
 };
 const columns = 'id,number,conversation_id,message_id,customer_name,customer_phone,customer_address,items,status,history,courier,tracking_id,opened_at,staff_name,created_at';
 const DUPLICATE = '23505';
+const NOT_ENOUGH_STOCK = 'EX001'; // raised by 005_order_stock.sql
 const table = () => inboxDatabase().from('shop_orders');
 
 const toOrder = (row: OrderRow): Order => ({
@@ -51,8 +53,24 @@ export async function markOrderOpened(id: string): Promise<void> {
 
 export type NewOrder = OrderCustomer & { messageId: string; items: { code: string; quantity: number; priceInr: number }[] };
 
-/** The products come from the customer's saved message, not from the browser. Creating it twice returns the first order. */
-export async function createOrder(input: NewOrder, user: AppUser): Promise<{ id: string; number: string } | 'not_found'> {
+/** Online orders added up by product and month for the staff totals. The database does the adding, so no customer details leave it. */
+export async function readOnlineSales(): Promise<OnlineSale[]> {
+  if (!getSupabaseAdmin()) return [];
+  try { return await callInbox<OnlineSale[]>('shop_online_sales'); }
+  catch (error) {
+    console.error('Unable to load online sales.', error instanceof Error ? error.message : 'unknown');
+    throw new Error('Online orders could not be loaded.');
+  }
+}
+
+/** Units left by product code, or null when unknown. For staff only. */
+export async function readUnitsLeft(): Promise<Map<string, number> | null> {
+  try { return new Map((await callInbox<{ code: string; units_left: number }[]>('shop_stock')).map(item => [item.code, Math.max(0, item.units_left)])); }
+  catch (error) { console.error('Unable to load stock.', error instanceof Error ? error.message : 'unknown'); return null; }
+}
+
+/** The products come from the customer's saved message, not from the browser. Creating it twice returns the first order. The database refuses an order for more than is left. */
+export async function createOrder(input: NewOrder, user: AppUser): Promise<{ id: string; number: string } | { short: string[] } | 'not_found'> {
   const { data: message, error: messageError } = await inboxDatabase().from('wa_messages').select('conversation_id,direction,body').eq('id', input.messageId).maybeSingle();
   if (messageError) throw inboxDatabaseError('createOrder', messageError.code);
   const request = message?.direction === 'in' ? readOrderMessage(message.body) : null;
@@ -68,6 +86,10 @@ export async function createOrder(input: NewOrder, user: AppUser): Promise<{ id:
     conversation_id: message.conversation_id, message_id: input.messageId, customer_name: input.name, customer_phone: input.phone, customer_address: input.address,
     items, history: [{ status: 'new', at: new Date().toISOString() }], staff_id: user.id, staff_name: user.name,
   }).select('id,number').single();
+  if (created.error?.code === NOT_ENOUGH_STOCK) {
+    const short = JSON.parse(created.error.details) as { code: string; left: number }[];
+    return { short: short.map(({ code, left }) => `${items.find(item => item.code === code)?.name ?? code}: ${left} left`) };
+  }
   const saved = created.error?.code === DUPLICATE
     ? await table().select('id,number').eq('message_id', input.messageId).neq('status', 'cancelled').single() : created;
   if (saved.error) throw inboxDatabaseError('createOrder', saved.error.code);

@@ -4,8 +4,9 @@ import Image from 'next/image';
 import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowLeftRight, Check, Image as ImageIcon, Share2, UnlockKeyhole } from 'lucide-react';
-import { isStoredCurrencyRows, isStoredSellingEntries, storageKeys, type CurrencyRow, type SellingEntry } from '@/lib/storage';
-import { loadSharedDashboardValues, readCachedSharedDashboardValue, reconcileSharedReferences, saveSharedDashboardRow } from '@/lib/shared-dashboard';
+import { isStoredCurrencyRows, isStoredSellingEntries, storageKeys, type CurrencyRow, type OnlineSale, type SellingEntry } from '@/lib/storage';
+import { calculateProductSales } from '@/lib/financial-calculations';
+import { loadOnlineSales, loadSharedDashboardValues, readCachedOnlineSales, readCachedSharedDashboardValue, reconcileSharedReferences, saveSharedDashboardRow } from '@/lib/shared-dashboard';
 import { shareProductWithImage } from '@/lib/product-share';
 
 const money = (value: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 }).format(value);
@@ -14,6 +15,7 @@ type Draft = { amount: string; sold: string };
 export default function EllextRetailersClient() {
   const [products, setProducts] = useState<CurrencyRow[]>([]);
   const [entries, setEntries] = useState<SellingEntry[]>([]);
+  const [online, setOnline] = useState<OnlineSale[] | null>(null);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [preview, setPreview] = useState<CurrencyRow | null>(null);
   const [notice, setNotice] = useState('');
@@ -39,17 +41,20 @@ export default function EllextRetailersClient() {
       const safeRead = reconcileSharedReferences(savedProducts, [], savedEntries, { validatePrices: false });
       setProducts(safeRead.rows);
       setEntries(safeRead.sales);
+      setOnline(readCachedOnlineSales());
       setDrafts(Object.fromEntries(safeRead.rows.map(row => {
         const saved = safeRead.sales.find(entry => entry.sourceId === row.id);
         return [row.id, { amount: saved?.retailerAmountInr === undefined ? '' : String(saved.retailerAmountInr), sold: saved?.retailerSoldCount === undefined ? '' : String(saved.retailerSoldCount) }];
       })));
     };
     showSavedCopy();
-    void loadSharedDashboardValues({
+    void Promise.all([loadSharedDashboardValues({
       [storageKeys.currencyRows]: isStoredCurrencyRows,
       [storageKeys.sellingEntries]: isStoredSellingEntries,
-    }, controller.signal, reload).then(snapshots => {
+    }, controller.signal, reload), loadOnlineSales(controller.signal)]).then(([snapshots, savedOnline]) => {
       if (!active) return;
+      setOnline(savedOnline);
+      if (!savedOnline) setNotice('Online orders could not be loaded, so the stock limits may be too high. Refresh to try again.');
       const productSnapshot: unknown = snapshots[storageKeys.currencyRows];
       const entrySnapshot: unknown = snapshots[storageKeys.sellingEntries];
       const savedProducts: CurrencyRow[] = isStoredCurrencyRows(productSnapshot) ? productSnapshot : readCachedSharedDashboardValue(storageKeys.currencyRows, isStoredCurrencyRows) ?? [];
@@ -74,13 +79,16 @@ export default function EllextRetailersClient() {
 
   const rows = useMemo(() => products.filter(row => row.active), [products]);
   const entryMap = useMemo(() => new Map(entries.map(entry => [entry.sourceId, entry])), [entries]);
-  const totals = useMemo(() => rows.reduce((sum, row) => {
+  const salesMap = useMemo(() => new Map(calculateProductSales(products, [], entries, online).map(item => [item.row.id, item])), [products, entries, online]);
+  const retailerLimit = (row: CurrencyRow) => { const item = salesMap.get(row.id); return Math.max(0, row.productCount - (item?.manual ?? 0) - (item?.online ?? 0)); };
+  // Archived products keep their past sales, as on the other pages.
+  const totals = useMemo(() => products.reduce((sum, row) => {
     const entry = entryMap.get(row.id);
     const count = entry?.retailerSoldCount ?? 0;
     const amount = entry?.retailerAmountInr ?? 0;
     const missingPrice = count > 0 && entry?.retailerAmountInr === undefined;
     return { count: sum.count + count, collected: sum.collected + count * amount, complete: sum.complete && !missingPrice };
-  }, { count: 0, collected: 0, complete: true }), [rows, entryMap]);
+  }, { count: 0, collected: 0, complete: true }), [products, entryMap]);
 
   const saveRetailerField = async (row: CurrencyRow, field: 'amount' | 'sold') => {
     const draft = drafts[row.id] ?? { amount: '', sold: '0' };
@@ -88,7 +96,7 @@ export default function EllextRetailersClient() {
     const soldCount = Number(draft.sold);
     const previous = entryMap.get(row.id);
     const directSold = previous?.soldCount ?? 0;
-    const available = Math.max(0, row.productCount - directSold);
+    const available = retailerLimit(row);
     if (field === 'amount' && (draft.amount.trim() === '' || !Number.isFinite(amount) || amount <= 0)) {
       setErrors(current => ({ ...current, [`${row.id}:amount`]: 'Enter a retailer amount greater than zero.' })); return;
     }
@@ -125,7 +133,7 @@ export default function EllextRetailersClient() {
   const saveRetailer = async (row: CurrencyRow) => {
     const draft = drafts[row.id] ?? { amount: '', sold: '' };
     const amount = Number(draft.amount); const soldCount = Number(draft.sold);
-    const previous = entryMap.get(row.id); const limit = Math.max(0, row.productCount - (previous?.soldCount ?? 0));
+    const previous = entryMap.get(row.id); const limit = retailerLimit(row);
     if (!Number.isFinite(amount) || amount <= 0 || !Number.isInteger(soldCount) || soldCount < 0 || soldCount > limit) {
       setErrors(current => ({ ...current, [row.id]: `Enter an amount greater than zero and a sold count from 0 to ${limit}.` })); return;
     }
@@ -144,8 +152,8 @@ export default function EllextRetailersClient() {
     const entry = entryMap.get(row.id);
     const amount = entry?.retailerAmountInr;
     if (!amount || amount <= 0) { setNotice('Save a retailer amount before sharing this product.'); return; }
-    const sold = (entry?.soldCount ?? 0) + (entry?.retailerSoldCount ?? 0);
-    const available = row.active && sold < row.productCount;
+    if (!online) { setNotice('Online orders could not be loaded, so the stock is unknown. Refresh before sharing this product.'); return; }
+    const available = row.active && (salesMap.get(row.id)?.left ?? 0) > 0;
     const description = row.description.trim().replace(/\s+/g, ' ').slice(0, 180);
     const message = [
       `📢 *${available ? 'PRODUCT AVAILABLE!' : 'PRODUCT OUT OF STOCK'}*`, '',
@@ -170,11 +178,11 @@ export default function EllextRetailersClient() {
     <section className="app-stats app-stats-2"><article><span>Retailer items sold</span><strong>{totals.count.toLocaleString('en-IN')}</strong><small>Tracked separately from direct sales</small></article><article><span>Retailer collection</span><strong>{totals.complete ? money(totals.collected) : '—'}</strong><small>{totals.complete ? 'Retailer amount × retailer sold count' : 'Unavailable: a sold record has no valid retailer amount'}</small></article></section>
     <div className="currency-table-heading"><div><h2>Retailer product rows</h2><p>{rows.length} active product {rows.length === 1 ? 'row' : 'rows'} from Currency Exchange</p></div></div>
     {loading && !rows.length ? <div className="currency-empty"><strong>Loading shared retailer data…</strong></div> : loadError && rows.length === 0 ? <div className="currency-empty retailer-load-error" role="alert"><strong>Retailer data could not be loaded</strong><p>{loadError}</p><button className="currency-empty-link" onClick={() => setReload(value => value + 1)}>Try again</button></div> : rows.length ? <>{loadError && <div className="retailer-inline-error" role="status"><span>Previously loaded shared retailer data remains visible. Refresh failed: {loadError}</span><button onClick={() => setReload(value => value + 1)}>Retry</button></div>}<div className="currency-table-wrap retailer-desktop-table"><table className="currency-table retailer-table"><thead><tr><th>Date</th><th>Image</th><th>Description</th><th>Retailer amount</th><th>Product count</th><th>Retailer sold</th><th>Collected amount</th><th>Actions</th></tr></thead><tbody>{rows.map(row => {
-      const entry = entryMap.get(row.id); const draft = drafts[row.id] ?? { amount: '', sold: '0' }; const sold = entry?.retailerSoldCount ?? 0; const amount = entry?.retailerAmountInr ?? 0; const collected = sold * amount; const available = Math.max(0, row.productCount - (entry?.soldCount ?? 0));
+      const entry = entryMap.get(row.id); const draft = drafts[row.id] ?? { amount: '', sold: '0' }; const sold = entry?.retailerSoldCount ?? 0; const amount = entry?.retailerAmountInr ?? 0; const collected = sold * amount; const available = retailerLimit(row);
       const amountSaved = entry?.retailerAmountInr !== undefined; const soldSaved = entry?.retailerSoldCount !== undefined; const amountEditing = editingAmount.includes(row.id) || !amountSaved; const soldEditing = editingSold.includes(row.id) || !soldSaved;
       return <tr key={row.id}><td className="currency-date">{new Intl.DateTimeFormat('en-IN',{day:'2-digit',month:'short',year:'numeric'}).format(new Date(row.date))}</td><td><button className="currency-image-button" onClick={() => setPreview(row)} aria-label={`Preview ${row.category || row.description}`}><Image src={row.image} alt={row.description} fill sizes="64px" unoptimized /></button></td><td className="currency-description" title={row.description}><span>{row.description}</span><small>{row.category || 'Product'}</small></td><td><div className="retailer-field-editor"><label className="visually-hidden" htmlFor={`retail-amount-${row.id}`}>Retailer amount in INR for {row.description}</label><input className="retailer-input" id={`retail-amount-${row.id}`} type="number" min="0.01" step="0.01" value={draft.amount} disabled={!amountEditing} onChange={event => setDrafts(current => ({...current,[row.id]:{...draft,sold:draft.sold,amount:event.target.value}}))} placeholder="0.00" /><button onClick={() => amountEditing ? void saveRetailerField(row,'amount') : toggleRetailerEdit(row,'amount')} disabled={savingId === `${row.id}:amount`} aria-label={`${amountEditing?'Save and lock':'Unlock'} retailer amount for ${row.description}`} title={amountEditing?'Save and lock amount':'Unlock amount to edit'}>{savingId === `${row.id}:amount` ? '…' : amountEditing ? <Check size={14}/> : <UnlockKeyhole size={14}/>}</button></div>{errors[`${row.id}:amount`]&&<small className="retailer-error" role="alert">{errors[`${row.id}:amount`]}</small>}</td><td>{row.productCount.toLocaleString('en-IN')}</td><td><div className="retailer-field-editor"><label className="visually-hidden" htmlFor={`retail-sold-${row.id}`}>Retailer sold item count for {row.description}</label><input className="retailer-input retailer-count-input" id={`retail-sold-${row.id}`} type="number" min="0" max={available} step="1" value={draft.sold} disabled={!soldEditing} onChange={event => setDrafts(current => ({...current,[row.id]:{...draft,amount:draft.amount,sold:event.target.value}}))} placeholder="0" /><button onClick={() => soldEditing ? void saveRetailerField(row,'sold') : toggleRetailerEdit(row,'sold')} disabled={savingId === `${row.id}:sold`} aria-label={`${soldEditing?'Save and lock':'Unlock'} retailer sold count for ${row.description}`} title={soldEditing?'Save and lock sold count':'Unlock sold count to edit'}>{savingId === `${row.id}:sold` ? '…' : soldEditing ? <Check size={14}/> : <UnlockKeyhole size={14}/>}</button></div>{errors[`${row.id}:sold`]&&<small className="retailer-error" role="alert">{errors[`${row.id}:sold`]}</small>}</td><td className="currency-money">{amount ? money(collected) : '—'}</td><td><button className="share-row" onClick={() => void shareRetailerProduct(row)} aria-label={`Share ${row.description} with retailer price`} title="Share image and details"><Share2 size={15}/></button></td></tr>;
     })}</tbody></table></div>
-    <div className="retailer-mobile-list">{rows.map(row => { const entry=entryMap.get(row.id); const draft=drafts[row.id]??{amount:'',sold:'0'}; const amount=entry?.retailerAmountInr??0; const sold=entry?.retailerSoldCount??0; const available=Math.max(0,row.productCount-(entry?.soldCount??0)); return <article className="selling-mobile-card" key={row.id}><div className="selling-mobile-head"><button className="currency-image-button" onClick={()=>setPreview(row)} aria-label={`Preview ${row.category||row.description}`}><Image src={row.image} alt={row.description} fill sizes="64px" unoptimized/></button><div><span>{row.category||'Product'} · {row.productCount} total</span><b>{row.description}</b></div></div><div className="selling-mobile-values retailer-mobile-values"><div><span>Retailer amount</span><input className="retailer-input" type="number" min="0.01" step="0.01" aria-label={`Retailer amount for ${row.description}`} value={draft.amount} onChange={event=>setDrafts(current=>({...current,[row.id]:{...draft,amount:event.target.value}}))} placeholder="0.00"/></div><div><span>Retailer sold (max {available})</span><input className="retailer-input" type="number" min="0" max={available} step="1" aria-label={`Retailer sold count for ${row.description}`} value={draft.sold} onChange={event=>setDrafts(current=>({...current,[row.id]:{...draft,sold:event.target.value}}))}/></div><div><span>Collected amount</span><b>{amount?money(amount*sold):'—'}</b></div><div className="retailer-mobile-actions"><button className="increase-save" onClick={()=>void saveRetailer(row)} disabled={savingId===row.id}>{savingId===row.id?'Saving…':'Save retailer details'}</button><button className="share-row" onClick={()=>void shareRetailerProduct(row)} aria-label={`Share ${row.description} with retailer price`} title="Share image and details"><Share2 size={15}/></button></div></div>{errors[row.id]&&<small className="retailer-error" role="alert">{errors[row.id]}</small>}</article>;})}</div></> : <div className="currency-empty"><span className="currency-empty-icon"><ImageIcon size={20}/></span><strong>No active products yet</strong><p>Add product rows in Currency Exchange to set retailer amounts.</p><Link href="/currency-exchange" className="currency-empty-link"><ArrowLeftRight size={15}/> Open Currency Exchange</Link></div>}
+    <div className="retailer-mobile-list">{rows.map(row => { const entry=entryMap.get(row.id); const draft=drafts[row.id]??{amount:'',sold:'0'}; const amount=entry?.retailerAmountInr??0; const sold=entry?.retailerSoldCount??0; const available=retailerLimit(row); return <article className="selling-mobile-card" key={row.id}><div className="selling-mobile-head"><button className="currency-image-button" onClick={()=>setPreview(row)} aria-label={`Preview ${row.category||row.description}`}><Image src={row.image} alt={row.description} fill sizes="64px" unoptimized/></button><div><span>{row.category||'Product'} · {row.productCount} total</span><b>{row.description}</b></div></div><div className="selling-mobile-values retailer-mobile-values"><div><span>Retailer amount</span><input className="retailer-input" type="number" min="0.01" step="0.01" aria-label={`Retailer amount for ${row.description}`} value={draft.amount} onChange={event=>setDrafts(current=>({...current,[row.id]:{...draft,amount:event.target.value}}))} placeholder="0.00"/></div><div><span>Retailer sold (max {available})</span><input className="retailer-input" type="number" min="0" max={available} step="1" aria-label={`Retailer sold count for ${row.description}`} value={draft.sold} onChange={event=>setDrafts(current=>({...current,[row.id]:{...draft,sold:event.target.value}}))}/></div><div><span>Collected amount</span><b>{amount?money(amount*sold):'—'}</b></div><div className="retailer-mobile-actions"><button className="increase-save" onClick={()=>void saveRetailer(row)} disabled={savingId===row.id}>{savingId===row.id?'Saving…':'Save retailer details'}</button><button className="share-row" onClick={()=>void shareRetailerProduct(row)} aria-label={`Share ${row.description} with retailer price`} title="Share image and details"><Share2 size={15}/></button></div></div>{errors[row.id]&&<small className="retailer-error" role="alert">{errors[row.id]}</small>}</article>;})}</div></> : <div className="currency-empty"><span className="currency-empty-icon"><ImageIcon size={20}/></span><strong>No active products yet</strong><p>Add product rows in Currency Exchange to set retailer amounts.</p><Link href="/currency-exchange" className="currency-empty-link"><ArrowLeftRight size={15}/> Open Currency Exchange</Link></div>}
     <footer className="currency-source"><span className="rate-dot"/>Retailer prices and sales are tracked separately from direct sales and included in Super Admin Company Growth.</footer>
     {preview&&<div className="modal-scrim image-preview-scrim" onMouseDown={event=>{if(event.target===event.currentTarget)setPreview(null);}}><section className="image-preview-card" role="dialog" aria-modal="true" aria-label={`${preview.description} image preview`}><button className="modal-close image-preview-close" onClick={()=>setPreview(null)} aria-label="Close image preview"><span aria-hidden>×</span></button><Image src={preview.image} alt={preview.description} fill sizes="(max-width: 700px) 90vw, 640px" unoptimized/><p>{preview.description}</p></section></div>}
     {notice&&<div className="toast" role="status"><Check size={16}/>{notice}<button onClick={()=>setNotice('')} aria-label="Dismiss">×</button></div>}

@@ -36,7 +36,7 @@ export type Order = {
   staffName: string;
 };
 /** What a customer asked for in an order message from the shop, with the shop's own product details. */
-export type OrderRequest = OrderCustomer & { items: { name: string; code: string; image: string; priceInr: number; quantity: number }[]; missing: string[] };
+export type OrderRequest = OrderCustomer & { items: { name: string; code: string; image: string; priceInr: number; quantity: number; /** Units left, or null when unknown. */ left: number | null }[]; missing: string[] };
 
 export type ConversationSummary = {
   id: string;

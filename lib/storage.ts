@@ -12,6 +12,8 @@ export const storageKeys = {
   productCategories: 'ellextstore:v1:product-categories',
   companyExpenses: 'ellextstore:v1:company-expenses',
   expenseLedger: 'ellextstore:v1:expense-ledger',
+  // Added up from the orders on every read. It is never saved as shared data.
+  onlineSales: 'ellextstore:v1:online-sales',
 } as const;
 
 export const defaultProductCategories = ['Ring', 'Bangle', 'Chain', 'Ear ring'];
@@ -42,6 +44,13 @@ export type SellingEntry = {
   retailerUpdatedAt?: string;
   updatedAt: string;
 };
+
+/** Online orders of one product code in one month (India time), without cancelled ones. No customer details. */
+export type OnlineSale = { code: string; month: string; sold: number; amountInr: number; lastOrderedAt: string };
+export function isStoredOnlineSales(value: unknown): value is OnlineSale[] {
+  return Array.isArray(value) && value.every(item => isRecord(item) && typeof item.code === 'string' && typeof item.month === 'string'
+    && Number.isInteger(item.sold) && Number.isFinite(item.amountInr) && isTimestamp(item.lastOrderedAt));
+}
 
 /** Browsers get this link plus the photo's SHA-256 in place of the photo itself. It must never be saved as a photo. */
 export const productPhotoLink = '/api/shared-dashboard/image?v=';

@@ -1,7 +1,7 @@
 import 'server-only';
 
 import { callInbox, inboxDatabase, inboxDatabaseError, isUuid } from '@/lib/whatsapp-inbox';
-import { listOrders } from './order-data';
+import { listOrders, readUnitsLeft } from './order-data';
 import { getShopProductByCode } from './shop-data';
 import type { Conversation, ConversationSummary, Customer, MessageStatus, OrderRequest } from './staff-types';
 import { readOrderMessage } from './whatsapp';
@@ -16,12 +16,14 @@ const iso = (value: string) => new Date(value).toISOString();
 const toCustomer = ({ id, name, phone }: CustomerRow): Customer => ({ id, name: name || (phone ? `+${phone}` : 'WhatsApp customer'), phone: phone ? `+${phone}` : 'Phone hidden by WhatsApp' });
 const toText = (type: string, body: string) => type === 'text' ? body : `Unsupported message (${type.replace(/_/g, ' ')})`;
 
-async function toOrderRequest({ direction, type, body }: MessageRow): Promise<OrderRequest | undefined> {
-  const message = direction === 'in' && type === 'text' ? readOrderMessage(body) : null;
+const readRequest = ({ direction, type, body }: MessageRow) => direction === 'in' && type === 'text' ? readOrderMessage(body) : null;
+
+async function toOrderRequest(row: MessageRow, unitsLeft: Map<string, number> | null): Promise<OrderRequest | undefined> {
+  const message = readRequest(row);
   if (!message) return undefined;
   const { name, phone, address } = message;
   const found = await Promise.all(message.items.map(async item => ({ ...item, product: await getShopProductByCode(item.code) })));
-  const items = found.flatMap(({ product, code, quantity }) => product ? [{ name: product.name, code, image: product.photo, priceInr: product.priceInr, quantity }] : []);
+  const items = found.flatMap(({ product, code, quantity }) => product ? [{ name: product.name, code, image: product.photo, priceInr: product.priceInr, quantity, left: unitsLeft?.get(product.code) ?? null }] : []);
   // Shown to staff, so a product missing from the order is never a surprise.
   return items.length ? { name, phone, address, items, missing: found.filter(item => !item.product).map(item => item.code) } : undefined;
 }
@@ -52,6 +54,7 @@ export async function getConversation(id: string): Promise<Conversation | null> 
   if (messages.error) throw inboxDatabaseError('getConversation', messages.error.code);
   if (!chat.data) return null;
   const now = Date.now();
+  const unitsLeft = (messages.data as MessageRow[]).some(readRequest) ? await readUnitsLeft() : null;
   return {
     id,
     customer: { ...toCustomer(chat.data.customer as unknown as CustomerRow), address: orders?.[0]?.customer.address },
@@ -60,7 +63,7 @@ export async function getConversation(id: string): Promise<Conversation | null> 
       id: row.id, direction: row.direction, text: toText(row.type, row.body), sentAt: iso(row.sent_at),
       ...(row.status && { status: row.status === 'sending' && now - Date.parse(row.sent_at) > SENDING_LIMIT_MS ? 'unconfirmed' : row.status }),
       ...(row.staff_name && { staffName: row.staff_name }),
-      orderRequest: await toOrderRequest(row),
+      orderRequest: await toOrderRequest(row, unitsLeft),
     }))),
     orders,
   };
