@@ -105,6 +105,7 @@ button{color:inherit;font:inherit;border:0;cursor:pointer}
 .app-main[data-wait=true]:after{content:'Loading…';order:-1;padding:0 6px;color:var(--quiet);font-size:15px}
 .app-header{display:flex;align-items:center;justify-content:space-between;gap:16px}
 .app-header h1{margin:0;font-family:'DM Sans',Inter,sans-serif;font-size:28px;line-height:1.2;letter-spacing:-.7px;font-weight:600}
+.app-header-buttons{display:flex;flex-wrap:wrap;gap:10px}
 .app-header p{margin:3px 0 0;color:var(--quiet);font-size:14px}
 .app-button{flex:none;min-height:44px;padding:0 18px;border-radius:15px;background:var(--teal);color:#fff;display:inline-flex;align-items:center;justify-content:center;gap:9px;text-decoration:none;font-size:14px;font-weight:600}
 .app-button:hover{background:var(--teal-dark)}
@@ -448,7 +449,7 @@ button{color:inherit;font:inherit;border:0;cursor:pointer}
 .credential-card code{overflow-wrap:anywhere;font-size:15px}
 .credential-head{display:flex;align-items:center;justify-content:space-between}
 .credential-head button{width:44px;height:44px;border-radius:14px;background:#fff;display:grid;place-items:center}
-.copy-credentials{min-height:44px;border-radius:15px;background:var(--teal);color:#fff;display:flex;align-items:center;justify-content:center;gap:8px;font-weight:600}
+.copy-credentials{min-height:44px;text-decoration:none;border-radius:15px;background:var(--teal);color:#fff;display:flex;align-items:center;justify-content:center;gap:8px;font-weight:600}
 .backup-summary{margin-bottom:14px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
 .backup-summary>span{padding:12px 16px;border-radius:18px;background:var(--soft);display:grid;gap:2px}
 .backup-summary small{color:var(--quiet);font-size:13px}

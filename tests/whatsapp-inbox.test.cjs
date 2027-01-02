@@ -235,7 +235,8 @@ test('a Gateway Admin stays a Gateway Admin from creation to sign-in, and a chan
     assert.equal(await auth.getCurrentUser(), null);
     await assert.rejects(auth.signIn('removed@example.invalid', 'x'), /does not have dashboard access/);
 
-    await auth.createRetailer('second@example.invalid', 'Second Retailer', '911111111111', 'long-password', actor);
+    const created = await auth.createRetailer('second@example.invalid', 'Second Retailer', '911111111111', 'long-password', actor);
+    assert.deepEqual([created.name, created.phone], ['Second Retailer', '911111111111'], 'staff need both to send the sign-in details');
     assert.deepEqual(found.second.app_metadata, { role: 'retailer', name: 'Second Retailer', phone: '911111111111', created_by: 'Owner', created_by_id: 'owner' });
     await auth.signIn('shop@example.invalid', 'x');
     assert.equal(await auth.getCurrentUser(), null, 'a retailer never counts as staff');

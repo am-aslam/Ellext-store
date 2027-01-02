@@ -1,6 +1,6 @@
 import { MAX_LINES } from './cart';
 import { formatInr } from './format';
-import { productPath, retailerLinkPath } from './listing';
+import { liveSite, productPath, retailerLinkPath } from './listing';
 import type { ShopProduct } from './types';
 
 export type OrderCustomer = { name: string; phone: string; address: string };
@@ -14,6 +14,13 @@ const oneLine = (value: string) => value.split(/[\r\n]+/).map(line => line.repla
 export function cleanPhone(value: string): string | null {
   const digits = value.replace(/[\s()+.-]/g, '');
   return /^\d{10,15}$/.test(digits) ? digits : null;
+}
+
+/** Opens the retailer's own WhatsApp chat with their sign-in details. Staff press Send themselves. */
+export function buildRetailerLoginUrl({ name, phone, email, password }: { name: string; phone: string; email: string; password: string }): string {
+  const text = [`Hello ${name}, your EllextStore retailer account is ready.`, '', `Sign in: ${liveSite}/sign-in`, `Email: ${email}`, `Temporary password: ${password}`, '', 'Please do not share this password with anyone.'].join('\n');
+  // WhatsApp needs the country code. A 10-digit number is an Indian one.
+  return `https://wa.me/${phone.length === 10 ? `91${phone}` : phone}?text=${encodeURIComponent(text)}`;
 }
 
 /** Returns null when the configured number is missing or is not a full international number. */

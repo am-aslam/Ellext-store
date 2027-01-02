@@ -1,12 +1,14 @@
 'use client';
 
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Check, Copy, Plus, ShieldCheck, X } from 'lucide-react';
+import { Check, Copy, MessageCircle, Plus, ShieldCheck, X } from 'lucide-react';
 import type { Account } from '@/lib/auth';
+import { buildRetailerLoginUrl } from '@/lib/commerce/whatsapp';
 import { fetchWithDataLoading } from '@/lib/data-fetch';
 import { creatableRoles, hasFullAccess, roleLabels, type UserRole } from '@/lib/roles';
 
-type CreatedCredential = { email: string; password: string };
+/** `phone` is only on retailer accounts. */
+type CreatedCredential = { name: string; email: string; password: string; phone?: string };
 
 const accountText = {
   retailer: { label: 'Retailer', heading: 'Retailer accounts', access: 'Retailers open only their own panel, never staff pages.', empty: 'Create a retailer to give them their own panel.' },
@@ -23,7 +25,7 @@ function AccountSection({ role, accounts, loaded, canCreate, onCreated }: { role
     try {
       const response = await fetchWithDataLoading('/api/auth/admins', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name, email, role, ...(role === 'retailer' && { phone }) }) });
       const result = await response.json(); if (!response.ok) throw new Error(result.error || `Unable to create ${label} account.`);
-      setCredential({ email: result.user.email, password: result.password }); setName(''); setEmail(''); setPhone(''); await onCreated();
+      setCredential({ name: result.user.name, email: result.user.email, password: result.password, phone: result.user.phone }); setName(''); setEmail(''); setPhone(''); await onCreated();
     } catch (cause) { setError(cause instanceof Error ? cause.message : `Unable to create ${label} account.`); }
     finally { setBusy(false); }
   }
@@ -46,7 +48,7 @@ function AccountSection({ role, accounts, loaded, canCreate, onCreated }: { role
         <button className="form-submit" disabled={busy}>{busy ? 'Creating account…' : `Create ${label} credentials`} <Plus size={16} /></button>
       </form>}
       {error && <p className="form-error" role="alert">{error}</p>}
-      {credential && <div className="credential-card" role="status"><div className="credential-head"><strong>Share these credentials</strong><button aria-label="Dismiss credentials" onClick={() => setCredential(null)}><X size={15} /></button></div><p>Copy this temporary password now. It will only be shown once.</p><div><small>Email</small><code>{credential.email}</code></div><div><small>Temporary password</small><code>{credential.password}</code></div><button className="copy-credentials" onClick={copyCredentials}>{copied ? <Check size={15} /> : <Copy size={15} />}{copied ? 'Copied' : 'Copy credentials'}</button></div>}
+      {credential && <div className="credential-card" role="status"><div className="credential-head"><strong>Share these credentials</strong><button aria-label="Dismiss credentials" onClick={() => setCredential(null)}><X size={15} /></button></div><p>{credential.phone ? 'Send or copy' : 'Copy'} this temporary password now. It will only be shown once.</p><div><small>Email</small><code>{credential.email}</code></div><div><small>Temporary password</small><code>{credential.password}</code></div>{credential.phone && <a className="copy-credentials" href={buildRetailerLoginUrl({ ...credential, phone: credential.phone })} target="_blank" rel="noopener noreferrer"><MessageCircle size={15} />Send on WhatsApp</a>}<button className="copy-credentials" onClick={copyCredentials}>{copied ? <Check size={15} /> : <Copy size={15} />}{copied ? 'Copied' : 'Copy credentials'}</button></div>}
     </section>
     <section className="app-panel"><div className="admin-panel-heading"><div className="app-icon"><ShieldCheck size={17} /></div><div><h2>{heading} <span>{accounts.length}</span></h2><p>{access}</p></div></div>
       {accounts.length ? <ul className="admin-list">{accounts.map(account => <li key={account.id}><span className="admin-avatar">{account.name.slice(0, 1).toUpperCase()}</span><span><strong>{account.name}</strong><small>{account.email}{account.phone && ` · ${account.phone}`}</small>{account.createdBy && <small>Created by {account.createdBy}</small>}</span>{role === 'retailer' ? <button type="button" className="app-button app-button-soft" aria-label={`${account.active ? 'Switch off' : 'Switch on'} ${account.name}`} disabled={busy} onClick={() => void setActive(account, !account.active)}>{account.active ? 'Switch off' : 'Switch on'}</button> : <em>{roleLabels[account.role]}</em>}</li>)}</ul> : !loaded ? <div className="admin-list-empty" role="status">Loading…</div> : <div className="admin-list-empty"><ShieldCheck size={20} /><strong>No {label} accounts yet</strong><span>{empty}</span></div>}

@@ -3,7 +3,7 @@
 import Image from 'next/image';
 import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowLeftRight, Check, Image as ImageIcon, Share2, UnlockKeyhole } from 'lucide-react';
+import { ArrowLeftRight, Check, Image as ImageIcon, Share2, UnlockKeyhole, UserPlus } from 'lucide-react';
 import { isStoredCurrencyRows, isStoredSellingEntries, storageKeys, type CurrencyRow, type OnlineSale, type SellingEntry } from '@/lib/storage';
 import { calculateProductSales } from '@/lib/financial-calculations';
 import { loadOnlineSales, loadSharedDashboardValues, readCachedOnlineSales, readCachedSharedDashboardValue, reconcileSharedReferences, saveSharedDashboardRow } from '@/lib/shared-dashboard';
@@ -12,7 +12,7 @@ import { shareProductWithImage } from '@/lib/product-share';
 const money = (value: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 }).format(value);
 type Draft = { amount: string; sold: string };
 
-export default function EllextRetailersClient() {
+export default function EllextRetailersClient({ accountsPage }: { accountsPage: string }) {
   const [products, setProducts] = useState<CurrencyRow[]>([]);
   const [entries, setEntries] = useState<SellingEntry[]>([]);
   const [online, setOnline] = useState<OnlineSale[] | null>(null);
@@ -174,7 +174,7 @@ export default function EllextRetailersClient() {
   };
 
   return <main className="app-main" aria-busy={loading} data-wait={loading && !products.length}>
-    <header className="app-header"><div><h1>Retailers</h1><p>Set retailer pricing and track retailer sales separately.</p></div><Link href="/currency-exchange" className="app-button"><ArrowLeftRight size={16}/> Currency exchange</Link></header>
+    <header className="app-header"><div><h1>Retailers</h1><p>Set retailer pricing and track retailer sales separately.</p></div><div className="app-header-buttons"><Link href={accountsPage} className="app-button"><UserPlus size={16}/> Create retailer account</Link><Link href="/currency-exchange" className="app-button app-button-soft"><ArrowLeftRight size={16}/> Currency exchange</Link></div></header>
     <section className="app-stats app-stats-2"><article><span>Retailer items sold</span><strong>{totals.count.toLocaleString('en-IN')}</strong><small>Tracked separately from direct sales</small></article><article><span>Retailer collection</span><strong>{totals.complete ? money(totals.collected) : '—'}</strong><small>{totals.complete ? 'Retailer amount × retailer sold count' : 'Unavailable: a sold record has no valid retailer amount'}</small></article></section>
     <div className="currency-table-heading"><div><h2>Retailer product rows</h2><p>{rows.length} active product {rows.length === 1 ? 'row' : 'rows'} from Currency Exchange</p></div></div>
     {loading && !rows.length ? <div className="currency-empty"><strong>Loading shared retailer data…</strong></div> : loadError && rows.length === 0 ? <div className="currency-empty retailer-load-error" role="alert"><strong>Retailer data could not be loaded</strong><p>{loadError}</p><button className="currency-empty-link" onClick={() => setReload(value => value + 1)}>Try again</button></div> : rows.length ? <>{loadError && <div className="retailer-inline-error" role="status"><span>Previously loaded shared retailer data remains visible. Refresh failed: {loadError}</span><button onClick={() => setReload(value => value + 1)}>Retry</button></div>}<div className="currency-table-wrap retailer-desktop-table"><table className="currency-table retailer-table"><thead><tr><th>Date</th><th>Image</th><th>Description</th><th>Retailer amount</th><th>Product count</th><th>Retailer sold</th><th>Collected amount</th><th>Actions</th></tr></thead><tbody>{rows.map(row => {

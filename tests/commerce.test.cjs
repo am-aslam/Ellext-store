@@ -226,3 +226,12 @@ test('signed-in staff get the orders, and a failed list becomes an error state',
   const failed = await loadStaffPage('orders', 'layout.tsx', user, { listOrders: async () => { throw new Error('offline'); } }).component({ children: null });
   assert.equal(failed.props.orders, null);
 });
+
+test('a retailer gets their sign-in details in their own WhatsApp chat, with a live-site link', () => {
+  const { buildRetailerLoginUrl } = load(path.join(root, 'lib/commerce/whatsapp.ts'));
+  const link = phone => new URL(buildRetailerLoginUrl({ name: 'Test & Co', phone, email: 'r+1@example.invalid', password: 'a&b#c%d' }));
+  assert.equal(link('9800000001').pathname, '/919800000001');
+  assert.equal(link('919800000001').pathname, '/919800000001');
+  const text = link('9800000001').searchParams.get('text');
+  for (const part of ['Test & Co', 'https://ellextstore.vercel.app/sign-in', 'Email: r+1@example.invalid', 'Temporary password: a&b#c%d']) assert.ok(text.includes(part), part);
+});
