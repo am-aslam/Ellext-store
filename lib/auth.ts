@@ -185,7 +185,7 @@ export async function createAdmin(email: string, name: string, password: string,
 export async function createRetailer(email: string, name: string, phone: string, password: string, actor: AppUser) {
   const retailer = await createRemoteUser(email, password, name, 'retailer', { name, phone, ...createdBy(actor) });
   if (!retailer) throw new Error('Connect Supabase before creating a retailer account.');
-  return retailer;
+  return { ...retailer, phone };
 }
 
 /** Any retailer, switched on or not. Null when the account is missing or is not a retailer. */
