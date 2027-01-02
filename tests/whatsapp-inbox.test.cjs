@@ -202,6 +202,37 @@ test('the unread count needs a login and never carries customer details', async 
   assert.equal((await route.GET()).status, 503);
 });
 
+test('a Gateway Admin stays a Gateway Admin from creation to sign-in, and a changed cookie is refused', async () => {
+  const names = ['VERCEL', 'NEXT_PUBLIC_SUPABASE_URL', 'NEXT_PUBLIC_SUPABASE_ANON_KEY', 'SUPABASE_SERVICE_ROLE_KEY', 'ELLEXTSTORE_SESSION_SECRET'];
+  const saved = Object.fromEntries(names.map(name => [name, process.env[name]]));
+  const account = (id, app_metadata) => ({ id, email: `${id}@example.invalid`, app_metadata, user_metadata: { name: id }, created_at: '2026-12-01T00:00:00Z' });
+  const found = { owner: account('owner', { role: 'super_admin' }), plain: account('plain', { role: 'admin' }), removed: account('removed', { gateway: true }) };
+  const jar = new Map();
+  const auth = load('lib/auth.ts', {
+    '@supabase/supabase-js': { createClient: () => ({ auth: {
+      admin: { listUsers: async () => ({ data: { users: Object.values(found) }, error: null }), createUser: async input => { found.gate = account('gate', input.app_metadata); return { data: { user: found.gate }, error: null }; } },
+      signInWithPassword: async ({ email }) => ({ data: { user: found[email.split('@')[0]], session: {} }, error: null }),
+    } }) },
+    'better-sqlite3': class { constructor() { throw new Error('must not open a local database'); } },
+    'next/headers': { cookies: () => ({ get: name => jar.has(name) ? { value: jar.get(name) } : undefined, set: (name, value) => jar.set(name, value) }) },
+  });
+  Object.assign(process.env, { VERCEL: '1', NEXT_PUBLIC_SUPABASE_URL: 'https://example.invalid', NEXT_PUBLIC_SUPABASE_ANON_KEY: 'fake', SUPABASE_SERVICE_ROLE_KEY: 'fake', ELLEXTSTORE_SESSION_SECRET: 'fake-secret' });
+  try {
+    assert.equal((await auth.createAdmin('gate@example.invalid', 'Gate', 'long-password', 'gateway_admin')).role, 'gateway_admin');
+    assert.deepEqual(found.gate.app_metadata, { role: 'admin', gateway: true }, 'an older app version sees an Admin, never a Super Admin');
+    assert.deepEqual(Object.fromEntries((await auth.listAccounts()).map(({ id, role }) => [id, role])), { owner: 'super_admin', plain: 'admin', gate: 'gateway_admin' });
+    for (const [id, role] of [['owner', 'super_admin'], ['plain', 'admin'], ['gate', 'gateway_admin']]) {
+      await auth.signIn(`${id}@example.invalid`, 'x');
+      assert.equal((await auth.getCurrentUser()).role, role);
+    }
+    const [version, payload, signature] = jar.get(auth.SESSION_COOKIE).split('.');
+    const raised = Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(payload, 'base64url')), role: 'super_admin' })).toString('base64url');
+    jar.set(auth.SESSION_COOKIE, [version, raised, signature].join('.'));
+    assert.equal(await auth.getCurrentUser(), null);
+    await assert.rejects(auth.signIn('removed@example.invalid', 'x'), /does not have dashboard access/);
+  } finally { for (const [name, value] of Object.entries(saved)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; } }
+});
+
 test('first-time setup works only on the development computer', async () => {
   const saved = { VERCEL: process.env.VERCEL, NODE_ENV: process.env.NODE_ENV, NEXT_PUBLIC_SUPABASE_URL: process.env.NEXT_PUBLIC_SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY };
   const created = [];

@@ -11,9 +11,9 @@ import path from 'node:path';
 import { cookies } from 'next/headers';
 import { productPhotoLink, storageKeys, type SharedRowSnapshotKey } from '@/lib/storage';
 import { mutateSharedRowWithStore, photoDigest, reconcileAmbiguousSnapshotWrite, SharedDashboardConflictError, SharedRowMutationError, withPhotoLinks, type SharedRowOperation } from '@/lib/shared-row-mutation';
+import { isUserRole, metadataForRole, roleFromMetadata, type UserRole } from '@/lib/roles';
 export { SharedDashboardConflictError } from '@/lib/shared-row-mutation';
 
-export type UserRole = 'super_admin' | 'admin';
 export type AppUser = { id: string; email: string; name: string; role: UserRole };
 export type StorageMode = 'supabase' | 'sqlite';
 export const SESSION_COOKIE = 'ellextstore_session';
@@ -113,8 +113,8 @@ async function listSupabaseUsers(): Promise<AppUser[]> {
     const { data, error } = await client.auth.admin.listUsers({ page, perPage: 1000 });
     if (error) throw new Error(error.message);
     users.push(...data.users.flatMap((user) => {
-      const role = user.app_metadata?.role;
-      if (role !== 'admin' && role !== 'super_admin') return [];
+      const role = roleFromMetadata(user.app_metadata);
+      if (!role) return [];
       return [{ id: user.id, email: user.email || '', name: user.user_metadata?.name || user.email || 'User', role, createdAt: user.created_at }];
     }));
     if (data.users.length < 1000) return users.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)).map(({ id, email, name, role }) => ({ id, email, name, role }));
@@ -135,7 +135,7 @@ async function createRemoteUser(email: string, password: string, name: string, r
   if (!client) return null;
   const { data, error } = await client.auth.admin.createUser({
     email, password, email_confirm: true,
-    app_metadata: { role }, user_metadata: { name },
+    app_metadata: metadataForRole(role), user_metadata: { name },
   });
   if (error) throw new Error(error.message);
   return { id: data.user.id, email: data.user.email || email, name, role };
@@ -160,11 +160,12 @@ export async function createFirstSuperAdmin(email: string, name: string, passwor
   return insertUser(email, name, 'super_admin', password, null);
 }
 
-/** A Gateway Admin is an account with the super_admin role, so it passes every Super Admin check. */
 export async function createAdmin(email: string, name: string, password: string, role: UserRole) {
   const remoteUser = await createRemoteUser(email, password, name, role);
   if (remoteUser) return remoteUser;
   if (process.env.VERCEL) throw new Error('Configure Supabase before creating dashboard accounts on Vercel.');
+  // shortcut: the local test database has no Gateway Admin role; add it there if you ever need one without Supabase.
+  if (role === 'gateway_admin') throw new Error('Connect Supabase before creating a Gateway Admin.');
   return insertUser(email, name, role, password, null);
 }
 
@@ -177,8 +178,8 @@ export async function signIn(email: string, password: string): Promise<{ user: A
     try {
       const { data, error } = await remote.auth.signInWithPassword({ email: normalizedEmail, password });
       if (!error && data.user && data.session) {
-        const role = data.user.app_metadata?.role;
-        if (role !== 'admin' && role !== 'super_admin') throw new Error('This account does not have dashboard access. Ask the Super Admin to create an Admin account.');
+        const role = roleFromMetadata(data.user.app_metadata);
+        if (!role) throw new Error('This account does not have dashboard access. Ask the Super Admin to create an Admin account.');
         const user: AppUser = { id: data.user.id, email: data.user.email || normalizedEmail, name: data.user.user_metadata?.name || data.user.email || normalizedEmail, role };
         setSignedSession(user);
         return { user, mode: 'supabase' };
@@ -217,7 +218,7 @@ export async function getCurrentUser(): Promise<AppUser | null> {
     if (expected.length !== provided.length || !timingSafeEqual(expected, provided)) return null;
     try {
       const session = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as AppUser & { exp?: number };
-      if (session.exp && session.exp > Date.now() && (session.role === 'admin' || session.role === 'super_admin')) {
+      if (session.exp && session.exp > Date.now() && isUserRole(session.role)) {
         return { id: session.id, email: session.email, name: session.name, role: session.role };
       }
     } catch { return null; }

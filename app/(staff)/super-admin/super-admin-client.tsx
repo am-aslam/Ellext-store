@@ -6,8 +6,9 @@ import { isStoredCurrencyRate, isStoredCurrencyRows, isStoredProductIncreases, i
 import { blocksTotals, getSharedDataDiagnostics, loadOnlineSales, loadSharedDashboardValue, onlineUnavailable, reconcileSharedReferences } from '@/lib/shared-dashboard';
 import { calculateProductSales, deletedNote, salesSplit, totalSales } from '@/lib/financial-calculations';
 import { fetchWithDataLoading } from '@/lib/data-fetch';
+import type { UserRole } from '@/lib/roles';
 
-type Account = { id: string; name: string; email: string; role: 'admin' | 'super_admin' };
+type Account = { id: string; name: string; email: string; role: UserRole };
 type AuthStatus = {
   mode: 'supabase' | 'sqlite'; supabaseConfigured: boolean; deployment?: 'vercel' | 'local';
   sharedDataReady?: boolean; sharedDataError?: string;
@@ -87,10 +88,10 @@ function backupFilename(extension: 'xlsx' | 'pdf') {
 
 const accountText = {
   admin: { label: 'Admin', access: 'Admin accounts have access to all dashboard features.', empty: 'Create the first Admin account to provide dashboard access.' },
-  super_admin: { label: 'Gateway Admin', access: 'Full access, the same as Super Admin: Super Admin, Company Growth and creating accounts.', empty: 'Create a Gateway Admin to share full access.' },
+  gateway_admin: { label: 'Gateway Admin', access: 'The same access as Super Admin, including creating Admin accounts. Only the Super Admin can create Gateway Admins.', empty: 'Create a Gateway Admin to share full access.' },
 };
 
-function AccountSection({ role, accounts, loaded, onCreated }: { role: Account['role']; accounts: Account[]; loaded: boolean; onCreated: () => Promise<void> }) {
+function AccountSection({ role, accounts, loaded, canCreate, onCreated }: { role: keyof typeof accountText; accounts: Account[]; loaded: boolean; canCreate: boolean; onCreated: () => Promise<void> }) {
   const { label, access, empty } = accountText[role];
   const [name, setName] = useState(''); const [email, setEmail] = useState(''); const [error, setError] = useState(''); const [busy, setBusy] = useState(false);
   const [credential, setCredential] = useState<CreatedCredential | null>(null); const [copied, setCopied] = useState(false);
@@ -108,19 +109,18 @@ function AccountSection({ role, accounts, loaded, onCreated }: { role: Account['
     await navigator.clipboard.writeText(`Email: ${credential.email}\nTemporary password: ${credential.password}`);
     setCopied(true); window.setTimeout(() => setCopied(false), 1800);
   }
-  return <div className="admin-columns"><section className="app-panel"><div className="admin-panel-heading"><div className="app-icon"><Plus size={17} /></div><div><h2>Create {label} account</h2><p>Generate a temporary password to share securely.</p></div></div>
-      <form className="action-form" onSubmit={createAccount}><label>{label} name<input required value={name} onChange={(event) => setName(event.target.value)} placeholder="Team member name" /></label><label>{label} email<input required type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="name@company.com" /></label>
+  return <div className="admin-columns"><section className="app-panel"><div className="admin-panel-heading"><div className="app-icon"><Plus size={17} /></div><div><h2>Create {label} account</h2><p>{canCreate ? 'Generate a temporary password to share securely.' : `Only the Super Admin can create ${label} accounts.`}</p></div></div>
+      {canCreate && <form className="action-form" onSubmit={createAccount}><label>{label} name<input required value={name} onChange={(event) => setName(event.target.value)} placeholder="Team member name" /></label><label>{label} email<input required type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="name@company.com" /></label>
         {error && <p className="form-error" role="alert">{error}</p>}<button className="form-submit" disabled={busy}>{busy ? 'Creating account…' : `Create ${label} credentials`} <Plus size={16} /></button>
-      </form>
+      </form>}
       {credential && <div className="credential-card" role="status"><div className="credential-head"><strong>Share these credentials</strong><button aria-label="Dismiss credentials" onClick={() => setCredential(null)}><X size={15} /></button></div><p>Copy this temporary password now. It will only be shown once.</p><div><small>Email</small><code>{credential.email}</code></div><div><small>Temporary password</small><code>{credential.password}</code></div><button className="copy-credentials" onClick={copyCredentials}>{copied ? <Check size={15} /> : <Copy size={15} />}{copied ? 'Copied' : 'Copy credentials'}</button></div>}
     </section>
     <section className="app-panel"><div className="admin-panel-heading"><div className="app-icon"><ShieldCheck size={17} /></div><div><h2>{role === 'admin' ? 'Admin accounts' : 'Full-access accounts'} <span>{accounts.length}</span></h2><p>{access}</p></div></div>
-      {/* Accounts come newest first. The oldest full-access one is the original Super Admin; it is listed too, so no full-access account is ever hidden. */}
-      {accounts.length ? <ul className="admin-list">{accounts.map((account, index) => <li key={account.id}><span className="admin-avatar">{account.name.slice(0, 1).toUpperCase()}</span><span><strong>{account.name}</strong><small>{account.email}</small></span><em>{role === 'super_admin' && index === accounts.length - 1 ? 'Super Admin' : label}</em></li>)}</ul> : !loaded ? <div className="admin-list-empty" role="status">Loading…</div> : <div className="admin-list-empty"><ShieldCheck size={20} /><strong>No {label} accounts yet</strong><span>{empty}</span></div>}
+      {accounts.length ? <ul className="admin-list">{accounts.map(account => <li key={account.id}><span className="admin-avatar">{account.name.slice(0, 1).toUpperCase()}</span><span><strong>{account.name}</strong><small>{account.email}</small></span><em>{account.role === 'super_admin' ? 'Super Admin' : label}</em></li>)}</ul> : !loaded ? <div className="admin-list-empty" role="status">Loading…</div> : <div className="admin-list-empty"><ShieldCheck size={20} /><strong>No {label} accounts yet</strong><span>{empty}</span></div>}
     </section></div>;
 }
 
-export default function SuperAdminClient({ userName }: { userName: string }) {
+export default function SuperAdminClient({ userName, isSuperAdmin }: { userName: string; isSuperAdmin: boolean }) {
   const [status, setStatus] = useState<AuthStatus | null>(null); const [accounts, setAccounts] = useState<Account[]>([]);
   const [backup, setBackup] = useState<SalesBackup | null>(null);
   const [backupLoading, setBackupLoading] = useState(true);
@@ -251,10 +251,10 @@ export default function SuperAdminClient({ userName }: { userName: string }) {
   const sharedDataUnavailable = status?.mode === 'supabase' && status.sharedDataReady === false && !sharedTableMissing;
 
   return <main className="app-main">
-    <header className="app-header"><div><h1>Super Admin</h1><p>Manage dashboard access and check the active data store.</p></div><span className="app-user"><ShieldCheck size={17} /> {userName} · Super Admin</span></header>
+    <header className="app-header"><div><h1>Super Admin</h1><p>Manage dashboard access and check the active data store.</p></div><span className="app-user"><ShieldCheck size={17} /> {userName} · {isSuperAdmin ? 'Super Admin' : 'Gateway Admin'}</span></header>
     <section className={`store-status ${usingLocal || sharedTableMissing || sharedDataUnavailable ? 'store-status-local' : 'store-status-online'}`} role="status"><span className="store-status-icon"><Database size={19} /></span><div><strong>{usingLocal ? (status?.supabaseConfigured ? 'Supabase is unavailable' : 'Supabase is not configured') : sharedTableMissing ? 'Supabase connected; shared table is missing' : sharedDataUnavailable ? 'Supabase shared data is unavailable' : 'Supabase is connected'}</strong><p>{usingLocal ? status?.deployment === 'vercel' ? 'Vercel SQLite is temporary and does not sync between accounts or function instances. Admin changes will not appear for Super Admin until Supabase reconnects.' : 'The app is using the local SQLite database. Changes are shared only through this local app instance.' : sharedTableMissing ? `${status?.sharedDataError || 'Supabase does not expose public.dashboard_shared_state.'}${status?.sharedDataError?.includes('001_dashboard_schema.sql') ? '' : ' Apply supabase/migrations/001_dashboard_schema.sql in the Supabase SQL Editor, then refresh the API schema cache.'}` : sharedDataUnavailable ? status?.sharedDataError || 'The Supabase REST API, database, or table permissions could not be verified.' : 'Supabase is active and the shared company data table is available.'}{status?.diagnostics && <><br />Auth: {status.diagnostics.auth} · REST API: {status.diagnostics.restApi} · PostgreSQL: {status.diagnostics.database} · Schema: {status.diagnostics.schema} · Permissions: {status.diagnostics.permissions}</>}</p></div><span className="store-status-pill">{usingLocal ? 'Local database' : sharedTableMissing ? 'Table missing' : sharedDataUnavailable ? 'Unavailable' : 'Supabase'}</span></section>
-    <AccountSection role="admin" accounts={accounts.filter(account => account.role === 'admin')} loaded={accountsLoaded} onCreated={refresh} />
-    <AccountSection role="super_admin" accounts={accounts.filter(account => account.role === 'super_admin')} loaded={accountsLoaded} onCreated={refresh} />
+    <AccountSection role="admin" accounts={accounts.filter(account => account.role === 'admin')} loaded={accountsLoaded} canCreate onCreated={refresh} />
+    <AccountSection role="gateway_admin" accounts={accounts.filter(account => account.role !== 'admin')} loaded={accountsLoaded} canCreate={isSuperAdmin} onCreated={refresh} />
     <section className="app-panel backup-panel" aria-labelledby="backup-title"><div className="admin-panel-heading"><div className="app-icon"><Database size={17} /></div><div><h2 id="backup-title">Sales data backup</h2><p>Export manual sales, retailer sales and online orders per product. Files download to your device.{backup ? ` ${backup.split}. ${deletedNote(backup.deletedUnits)}` : ''}</p></div></div>
       <div className="backup-summary"><span><small>Saved rows</small><b>{backup?.rows.length ?? '—'}</b></span><span><small>Items sold</small><b>{backup?.totalSold.toLocaleString('en-IN') ?? '—'}</b></span><span><small>Total collected</small><b>{backup?.totalCollected === null || backup?.totalCollected === undefined ? '—' : new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 }).format(backup.totalCollected)}</b></span></div>
       <div className="backup-actions"><button className="app-button" onClick={() => void exportExcel()} disabled={!backup?.rows.length || exporting !== null}><FileSpreadsheet size={17} />{exporting === 'excel' ? 'Preparing Excel…' : 'Export Excel (.xlsx)'}</button><button className="app-button app-button-soft" onClick={() => void exportPdf()} disabled={!backup?.rows.length || exporting !== null}><FileText size={17} />{exporting === 'pdf' ? 'Preparing PDF…' : 'Export PDF'}</button></div>
