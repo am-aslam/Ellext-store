@@ -2,8 +2,8 @@
 
 import Image from 'next/image';
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
-import { ArrowLeftRight, Archive, Check, Pencil, Plus, Trash2, Upload, X } from 'lucide-react';
-import { defaultProductCategories, isStoredCurrencyRate, isStoredCurrencyRows, isStoredSellingEntries, storageKeys, type CurrencyRateSnapshot, type CurrencyRow, type OnlineSale, type SellingEntry } from '@/lib/storage';
+import { ArrowLeftRight, Archive, Check, Layers, Pencil, Plus, Trash2, Upload, X } from 'lucide-react';
+import { batchOf, defaultProductCategories, latestBatch, isStoredCurrencyRate, isStoredCurrencyRows, isStoredSellingEntries, storageKeys, type CurrencyRateSnapshot, type CurrencyRow, type OnlineSale, type SellingEntry } from '@/lib/storage';
 import { calculateProductSales, countOrDash } from '@/lib/financial-calculations';
 import { deleteSharedDashboardRow, loadOnlineSales, loadSharedDashboardValue, onlineUnavailable, readCachedOnlineSales, readCachedSharedDashboardValue, reconcileSharedReferences, saveSharedDashboardRow, saveSharedDashboardValue } from '@/lib/shared-dashboard';
 import { fetchWithDataLoading } from '@/lib/data-fetch';
@@ -37,6 +37,10 @@ export default function CurrencyExchangePage() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [savingRow, setSavingRow] = useState(false);
+  /** Null shows the newest batch. */
+  const [viewedBatch, setViewedBatch] = useState<number | null>(null);
+  const [formBatch, setFormBatch] = useState(1);
+  const [batchWarningOpen, setBatchWarningOpen] = useState(false);
   const saveRowInFlight = useRef(false);
   const pendingNewRow = useRef<{ id: string; date: string } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -108,20 +112,31 @@ export default function CurrencyExchangePage() {
   }, [hydrated, refreshRate]);
 
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') { setModalOpen(false); setPreview(null); } };
+    const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') { setModalOpen(false); setPreview(null); setBatchWarningOpen(false); } };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
   const left = (row: CurrencyRow) => Math.max(0, row.productCount - (soldById?.[row.id] ?? 0));
-  const visibleRows = useMemo(() => rows.filter(row => showArchived ? !row.active : row.active), [rows, showArchived]);
-  const activeRows = useMemo(() => rows.filter(row => row.active), [rows]);
+  const newestBatch = latestBatch(rows);
+  // A viewed batch disappears if its last product is deleted.
+  const batch = Math.min(viewedBatch ?? newestBatch, newestBatch);
+  const batchRows = useMemo(() => rows.filter(row => batchOf(row) === batch), [rows, batch]);
+  const visibleRows = useMemo(() => batchRows.filter(row => showArchived ? !row.active : row.active), [batchRows, showArchived]);
+  const activeRows = useMemo(() => batchRows.filter(row => row.active), [batchRows]);
+  /** Null when the online orders are unknown. */
+  const newestBatchLeft = soldById && rows.filter(row => row.active && batchOf(row) === newestBatch).reduce((sum, row) => sum + left(row), 0);
   const totals = useMemo(() => activeRows.reduce((total, row) => ({ usd: total.usd + row.usd, count: total.count + row.productCount }), { usd: 0, count: 0 }), [activeRows]);
   const inrTotal = rate ? totals.usd * rate.usdToInr : null;
   const totalStockValue = rate ? activeRows.reduce((total, row) => total + row.usd * rate.usdToInr * row.productCount, 0) : null;
   const resetForm = () => { setDescription(''); setUsd(''); setProductCount('1'); setCategory(categories[0] ?? 'Ring'); setImage(''); setImageName(''); setError(''); setEditingId(null); };
-  const openAdd = () => { resetForm(); setModalOpen(true); };
-  const openEdit = (row: CurrencyRow) => { setEditingId(row.id); setDescription(row.description); setUsd(String(row.usd)); setProductCount(String(row.productCount)); setCategory(row.category ?? categories[0] ?? 'Ring'); setImage(row.image); setImageName(row.image.startsWith('data:') ? 'Saved image' : 'Current image'); setError(''); setModalOpen(true); };
+  const openAdd = (targetBatch = newestBatch) => { resetForm(); setFormBatch(targetBatch); setBatchWarningOpen(false); setModalOpen(true); };
+  const startBatch = () => {
+    if (newestBatchLeft === null) setNotice('Online orders could not be loaded, so the stock left is unknown. Refresh the page before starting a new batch.');
+    else if (newestBatchLeft > 0) setBatchWarningOpen(true);
+    else openAdd(newestBatch + 1);
+  };
+  const openEdit = (row: CurrencyRow) => { setEditingId(row.id); setFormBatch(batchOf(row)); setDescription(row.description); setUsd(String(row.usd)); setProductCount(String(row.productCount)); setCategory(row.category ?? categories[0] ?? 'Ring'); setImage(row.image); setImageName(row.image.startsWith('data:') ? 'Saved image' : 'Current image'); setError(''); setModalOpen(true); };
   const loadImage = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
@@ -170,14 +185,15 @@ export default function CurrencyExchangePage() {
     if (!originalRow && !pendingNewRow.current) pendingNewRow.current = { id: crypto.randomUUID(), date: new Date().toISOString() };
     const row: CurrencyRow = originalRow
       ? { ...originalRow, description: description.trim(), usd: usdAmount, productCount: count, image, category }
-      : { id: pendingNewRow.current!.id, date: pendingNewRow.current!.date, image, description: description.trim(), usd: usdAmount, productCount: count, active: true, category };
+      : { id: pendingNewRow.current!.id, date: pendingNewRow.current!.date, image, description: description.trim(), usd: usdAmount, productCount: count, active: true, category, batch: formBatch };
     saveRowInFlight.current = true;
     setSavingRow(true);
     try {
       const storageMode = await saveSharedDashboardRow(storageKeys.currencyRows, row, originalRow);
       setRows(current => originalRow ? current.map(item => item.id === row.id ? row : item) : current.some(item => item.id === row.id) ? current.map(item => item.id === row.id ? row : item) : [...current, row]);
       pendingNewRow.current = null;
-      setNotice(storageMode === 'sqlite' ? 'Saved locally only. Supabase is unavailable; other accounts will not see this row yet.' : editingId ? 'Exchange row updated' : 'Exchange row added'); setModalOpen(false); resetForm();
+      if (!originalRow) { setViewedBatch(null); setShowArchived(false); }
+      setNotice(storageMode === 'sqlite' ? 'Saved locally only. Supabase is unavailable; other accounts will not see this row yet.' : editingId ? 'Exchange row updated' : formBatch > newestBatch ? `Batch ${formBatch} started` : 'Exchange row added'); setModalOpen(false); resetForm();
     } catch (cause) { setError(cause instanceof Error ? `${cause.message} The draft was preserved for recovery.` : 'Could not save the exchange row. The draft was preserved for recovery.'); }
     finally { saveRowInFlight.current = false; setSavingRow(false); }
   };
@@ -186,25 +202,25 @@ export default function CurrencyExchangePage() {
   const addCategory = async () => { const next = newCategory.trim(); if (!next) return; if (categories.some(item => item.toLowerCase() === next.toLowerCase())) { setError('That category already exists.'); return; } const nextCategories = [...categories, next]; try { const mode = await saveSharedDashboardValue(storageKeys.productCategories, nextCategories.filter(item => !defaultProductCategories.includes(item))); setCategories(nextCategories); setCategory(next); setNewCategory(''); setCategoryModalOpen(false); setNotice(mode === 'sqlite' ? `Category saved locally only: ${next}` : `Category added: ${next}`); } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not save the category.'); } };
 
   return <main className="app-main" aria-busy={!hydrated} data-wait={!hydrated && !rows.length}>
-    <header className="app-header"><div><h1>Currency Exchange</h1><p>Track product purchases in USD and their INR value.</p></div><button className="app-button" onClick={openAdd}><Plus size={18} /> Add row</button></header>
+    <header className="app-header"><div><h1>Currency Exchange</h1><p>Track product purchases in USD and their INR value.</p></div><div className="currency-header-actions"><button className="app-button app-button-soft" onClick={startBatch} disabled={!rows.length}><Layers size={17} /> New batch</button><button className="app-button" onClick={() => openAdd()}><Plus size={18} /> Add row</button></div></header>
     <div className="app-stats">
-      <article><span>USD buy value</span><strong>{formatMoney(totals.usd, 'USD')}</strong><small>{totals.count.toLocaleString('en-IN')} products across active rows</small></article>
+      <article><span>USD buy value</span><strong>{formatMoney(totals.usd, 'USD')}</strong><small>{totals.count.toLocaleString('en-IN')} products in Batch {batch}</small></article>
       <article><span>INR exchange value</span><strong>{inrTotal === null ? '—' : formatMoney(inrTotal, 'INR')}</strong><small>Converted using the current USD to INR rate</small></article>
       <article><span>USD → INR rate</span><strong>{rate ? rate.usdToInr.toFixed(4) : rateStatus === 'loading' ? 'Loading…' : 'Unavailable'}</strong><small>{rate ? `${rateStatus === 'cached' ? 'Last saved' : 'Rate updated'} ${new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(rate.updatedAt))}` : rateStatus === 'loading' ? 'Checking daily rate…' : <>{rateError || 'Could not connect to the exchange rate service.'} <button className="rate-retry" onClick={() => void refreshRate()}>Retry</button></>}</small></article>
       <article><span>Total stock value</span><strong>{totalStockValue === null ? '—' : formatMoney(totalStockValue, 'INR')}</strong><small>INR buy price × quantity across active rows</small></article>
     </div>
     <section className="app-panel stock-by-category" aria-label="Live product stock by category"><div><h2>Products available</h2></div><div className="stock-category-list">{categories.map(item => { const categoryRows = activeRows.filter(row => (row.category ?? 'Ring') === item); const available = soldById && categoryRows.reduce((sum, row) => sum + left(row), 0); return <article key={item}><span>{item}</span><strong>{countOrDash(available)}</strong><small>{categoryRows.length} {categoryRows.length === 1 ? 'product' : 'products'}</small></article>; })}</div></section>
     {rateStatus === 'unavailable' && <div className="app-note" role="status">Live exchange rate is unavailable. Saved rows remain available; conversion updates when a rate can be loaded.</div>}
-    <div className="currency-table-heading"><div><h2>Product exchange rows</h2><p>{visibleRows.length} {showArchived ? 'archived' : 'active'} {visibleRows.length === 1 ? 'row' : 'rows'}</p></div><button className={`archive-toggle ${showArchived ? 'archive-selected' : ''}`} onClick={() => setShowArchived(current => !current)}><Archive size={16} />{showArchived ? 'Show active' : 'Archived'} <span>{rows.filter(row => !row.active).length}</span></button></div>
+    <div className="currency-table-heading"><div><h2>Batch {batch} {batch < newestBatch ? '· old stock' : '· current stock'}</h2><p>{visibleRows.length} {showArchived ? 'archived' : 'active'} {visibleRows.length === 1 ? 'row' : 'rows'} · {countOrDash(soldById && activeRows.reduce((sum, row) => sum + left(row), 0))} of {totals.count.toLocaleString('en-IN')} pieces left</p></div><div className="currency-header-actions">{newestBatch > 1 && <select className="batch-select" aria-label="Batch to show" value={batch} onChange={event => setViewedBatch(Number(event.target.value))}>{Array.from({ length: newestBatch }, (_, index) => newestBatch - index).map(number => <option key={number} value={number}>Batch {number}{number === newestBatch ? ' (current)' : ''}</option>)}</select>}<button className={`archive-toggle ${showArchived ? 'archive-selected' : ''}`} onClick={() => setShowArchived(current => !current)}><Archive size={16} />{showArchived ? 'Show active' : 'Archived'} <span>{batchRows.filter(row => !row.active).length}</span></button></div></div>
     <div className="currency-table-wrap exchange-table-wrap"><table className="currency-table exchange-table"><thead><tr><th>Date</th><th>Image</th><th>Category</th><th>Description</th><th>USD buy value</th><th>INR buy value</th><th>Product count</th><th>Actions</th></tr></thead>
       <tbody>{visibleRows.map(row => <tr key={row.id} className={!row.active ? 'currency-row-archived' : ''}><td className="currency-date">{formatDate(row.date)}</td><td><button className="currency-image-button" onClick={() => setPreview(row)} aria-label={`Preview image for ${row.description}`}><Image src={row.image} alt={row.description} fill sizes="64px" unoptimized /></button></td><td><span className="product-count-pill">{row.category ?? 'Ring'}</span></td><td className="currency-description" title={row.description}><span>{row.description}</span></td><td className="currency-money">{formatMoney(row.usd, 'USD')}</td><td className="currency-money">{rate ? formatMoney(row.usd * rate.usdToInr, 'INR') : '—'}</td><td><span className="product-count-pill">{countOrDash(soldById && left(row))} /{row.productCount.toLocaleString('en-IN')}</span></td><td><div className="currency-row-actions"><button onClick={() => openEdit(row)} aria-label={`Edit ${row.description}`} title="Edit row"><Pencil size={15} /></button><button onClick={() => archiveRow(row.id)} aria-label={row.active ? `Archive ${row.description}` : `Restore ${row.description}`} title={row.active ? 'Archive row' : 'Restore row'}><Archive size={15} /></button><button className="delete-row" onClick={() => deleteRow(row.id)} aria-label={`Delete ${row.description}`} title="Delete row"><Trash2 size={15} /></button></div></td></tr>)}</tbody>
     </table>
-    {visibleRows.length === 0 && <div className="currency-empty"><span className="currency-empty-icon"><ArrowLeftRight size={20} /></span><strong>{showArchived ? 'No archived rows' : 'No exchange rows yet'}</strong><p>{showArchived ? 'Archived rows will appear here.' : 'Add your first product purchase to start tracking its USD and INR value.'}</p>{!showArchived && <button onClick={openAdd}><Plus size={16} /> Add first row</button>}</div>}
+    {visibleRows.length === 0 && <div className="currency-empty"><span className="currency-empty-icon"><ArrowLeftRight size={20} /></span><strong>{showArchived ? 'No archived rows' : 'No exchange rows yet'}</strong><p>{showArchived ? 'Archived rows will appear here.' : 'Add your first product purchase to start tracking its USD and INR value.'}</p>{!showArchived && batch === newestBatch && <button onClick={() => openAdd()}><Plus size={16} /> Add first row</button>}</div>}
     </div>
-    <section className="currency-total-bar" aria-label="Active totals"><div className="currency-total-title"><span className="currency-total-mark"><Check size={15} /></span><span><b>Active totals</b><small>Across active rows</small></span></div><div className="currency-total-detail"><span>Products</span><b>{totals.count.toLocaleString('en-IN')}</b></div><div className="currency-total-detail"><span>USD buy value</span><b>{formatMoney(totals.usd, 'USD')}</b></div><div className="currency-total-detail"><span>INR exchange value</span><b>{inrTotal === null ? '—' : formatMoney(inrTotal, 'INR')}</b></div><div className="currency-total-detail currency-stock-total"><span>Total stock value</span><b>{totalStockValue === null ? '—' : formatMoney(totalStockValue, 'INR')}</b></div></section>
+    <section className="currency-total-bar" aria-label={`Batch ${batch} totals`}><div className="currency-total-title"><span className="currency-total-mark"><Check size={15} /></span><span><b>Batch {batch} totals</b><small>Across active rows</small></span></div><div className="currency-total-detail"><span>Products</span><b>{totals.count.toLocaleString('en-IN')}</b></div><div className="currency-total-detail"><span>USD buy value</span><b>{formatMoney(totals.usd, 'USD')}</b></div><div className="currency-total-detail"><span>INR exchange value</span><b>{inrTotal === null ? '—' : formatMoney(inrTotal, 'INR')}</b></div><div className="currency-total-detail currency-stock-total"><span>Total stock value</span><b>{totalStockValue === null ? '—' : formatMoney(totalStockValue, 'INR')}</b></div></section>
     <footer className="currency-source"><span className={`rate-dot ${rateStatus}`} />{rate ? `Daily reference rate · 1 USD = ${rate.usdToInr.toFixed(4)} INR · Updated ${formatDate(rate.updatedAt)}` : 'Waiting for a daily USD to INR reference rate'}<a href="https://www.exchangerate-api.com" target="_blank" rel="noreferrer">Rates By Exchange Rate API</a></footer>
 
-    {modalOpen && <div className="modal-scrim" onMouseDown={event => { if (event.target === event.currentTarget) setModalOpen(false); }}><section className="modal-card currency-modal" role="dialog" aria-modal="true" aria-labelledby="currency-modal-title"><div className="modal-heading"><div><h2 id="currency-modal-title">{editingId ? 'Edit exchange row' : 'Add exchange row'}</h2></div><button className="modal-close" onClick={() => setModalOpen(false)} aria-label="Close dialog"><X size={18} /></button></div>
+    {modalOpen && <div className="modal-scrim" onMouseDown={event => { if (event.target === event.currentTarget) setModalOpen(false); }}><section className="modal-card currency-modal" role="dialog" aria-modal="true" aria-labelledby="currency-modal-title"><div className="modal-heading"><div><h2 id="currency-modal-title">{editingId ? 'Edit exchange row' : formBatch > newestBatch ? `Start Batch ${formBatch}` : `Add row to Batch ${formBatch}`}</h2>{!editingId && formBatch > newestBatch && <p>Batch {formBatch} starts when you save its first product. Batch {newestBatch} stays as the old stock register.</p>}</div><button className="modal-close" onClick={() => setModalOpen(false)} aria-label="Close dialog"><X size={18} /></button></div>
       <form className="action-form" onSubmit={saveRow} noValidate><label>Product image (up to 5 MB)<button type="button" className="currency-upload" onClick={() => fileRef.current?.click()}>{image ? <span className="upload-preview"><Image src={image} alt="Selected product preview" fill sizes="64px" unoptimized /></span> : <span className="upload-icon"><Upload size={18} /></span>}<span><b>{imageName || 'Choose an image'}</b><small>{image ? 'Click to replace image' : 'JPG, PNG, WebP'}</small></span><Plus size={17} /></button><input ref={fileRef} className="currency-file-input" type="file" accept="image/*" onChange={loadImage} /></label>
         <label>Description<input autoFocus maxLength={500} value={description} onChange={event => { setDescription(event.target.value); setError(''); }} placeholder="Product or purchase description" /></label>
         <div className="currency-form-grid"><label>Category<div className="category-select-row"><select value={category} onChange={event => setCategory(event.target.value)}>{categories.map(item => <option key={item} value={item}>{item}</option>)}</select><button type="button" className="category-add-button" onClick={() => { setNewCategory(''); setError(''); setCategoryModalOpen(true); }} aria-label="Add category" title="Add category"><Plus size={17} /></button></div></label><label>Product count<input type="number" min="1" step="1" value={productCount} onChange={event => { setProductCount(event.target.value); setError(''); }} placeholder="1" /></label><label>USD buy value<input type="number" min="0.01" step="0.01" value={usd} onChange={event => { setUsd(event.target.value); setError(''); }} placeholder="0.00" /></label></div>
@@ -215,6 +231,7 @@ export default function CurrencyExchangePage() {
 
     {preview && <div className="modal-scrim image-preview-scrim" onMouseDown={event => { if (event.target === event.currentTarget) setPreview(null); }}><section className="image-preview-card" role="dialog" aria-modal="true" aria-label={`${preview.description} image preview`}><button className="modal-close image-preview-close" onClick={() => setPreview(null)} aria-label="Close image preview"><X size={18} /></button><Image src={preview.image} alt={preview.description} fill sizes="(max-width: 700px) 90vw, 640px" unoptimized /><p>{preview.description}</p></section></div>}
     {categoryModalOpen && <div className="modal-scrim" onMouseDown={event => { if (event.target === event.currentTarget) setCategoryModalOpen(false); }}><section className="modal-card category-modal" role="dialog" aria-modal="true" aria-labelledby="category-modal-title"><div className="modal-heading"><div><h2 id="category-modal-title">Add category</h2></div><button className="modal-close" onClick={() => setCategoryModalOpen(false)} aria-label="Close category dialog"><X size={18} /></button></div><form className="action-form" onSubmit={event => { event.preventDefault(); addCategory(); }}><label>Category name<input autoFocus value={newCategory} onChange={event => { setNewCategory(event.target.value); setError(''); }} placeholder="e.g. Pendant" /></label>{error && <p className="form-error" role="alert">{error}</p>}<button className="form-submit" type="submit">Add category</button></form></section></div>}
+    {batchWarningOpen && <div className="modal-scrim" onMouseDown={event => { if (event.target === event.currentTarget) setBatchWarningOpen(false); }}><section className="modal-card category-modal" role="alertdialog" aria-modal="true" aria-labelledby="batch-warning-title" aria-describedby="batch-warning-text"><div className="modal-heading"><div><h2 id="batch-warning-title">Batch {newestBatch} is not sold out</h2></div><button className="modal-close" onClick={() => setBatchWarningOpen(false)} aria-label="Close"><X size={18} /></button></div><p id="batch-warning-text">It still has {newestBatchLeft?.toLocaleString('en-IN')} {newestBatchLeft === 1 ? 'piece' : 'pieces'} left. You can keep selling them, but new products will go into Batch {newestBatch + 1}.</p><div className="currency-header-actions batch-warning-actions"><button autoFocus className="app-button app-button-soft" onClick={() => setBatchWarningOpen(false)}>Cancel</button><button className="app-button" onClick={() => openAdd(newestBatch + 1)}>Start Batch {newestBatch + 1}</button></div></section></div>}
     {notice && <div className="toast" role="status"><Check size={16} />{notice}<button onClick={() => setNotice('')} aria-label="Dismiss"><X size={15} /></button></div>}
   </main>;
 }

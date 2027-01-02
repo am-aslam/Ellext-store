@@ -29,7 +29,12 @@ export type CurrencyRow = {
   productCount: number;
   active: boolean;
   category?: string;
+  /** Stock round. Products saved before batches existed have none and belong to Batch 1. */
+  batch?: number;
 };
+export const batchOf = (row: CurrencyRow) => row.batch ?? 1;
+/** The newest batch, archived products included. New products go into it. */
+export const latestBatch = (rows: CurrencyRow[]) => rows.reduce((latest, row) => Math.max(latest, batchOf(row)), 1);
 export type CurrencyRateSnapshot = { usdToInr: number; updatedAt: string };
 // `increaseInr` keeps the existing storage shape; it now stores the complete
 // company selling price (including the INR buy value), not an amount added on top.
@@ -72,6 +77,7 @@ export function getStoredRowValidationIssue(key: SharedRowSnapshotKey, item: unk
     if (!Number.isInteger(item.productCount) || Number(item.productCount) < 0) return fail('productCount', 'nonnegative_integer');
     if (item.category !== undefined && typeof item.category !== 'string') return fail('category', 'optional_string');
     if (typeof item.active !== 'boolean') return fail('active', 'boolean');
+    if (item.batch !== undefined && (!Number.isInteger(item.batch) || Number(item.batch) < 1 || Number(item.batch) > 9999)) return fail('batch', 'optional_integer_1_to_9999');
     return null;
   }
   if (key === storageKeys.productIncreases) {

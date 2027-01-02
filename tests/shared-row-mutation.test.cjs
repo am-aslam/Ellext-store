@@ -380,6 +380,24 @@ const savedSales = [{ sourceId: saleId(1), soldCount: 1, retailerSoldCount: 2, r
 // Product 1 was ordered at two different prices; P00000009 was deleted.
 const orders = [onlineSale(1, 2, 500), onlineSale(1, 1, 90, '2027-01'), onlineSale(9, 4, 4000)];
 
+test('products without a batch belong to Batch 1, and a new batch leaves them unchanged', async t => {
+  t.mock.method(console, 'info', () => {});
+  assert.equal(storage.batchOf(original), 1);
+  assert.equal(storage.latestBatch([]), 1);
+  assert.equal(storage.latestBatch([original, { ...original, id: 'b', batch: 3, active: false }]), 3, 'an archived product still counts');
+  const store = makeStore();
+  const { client } = loadClient(store);
+  const added = { ...original, id: 'second-batch', batch: 2 };
+  await client.saveSharedDashboardRow(key, added, null);
+  assert.deepEqual(store.rows(), [original, added]);
+  for (const batch of [0, -1, 1.5, '2', null, 10000]) {
+    assert.equal(storage.getStoredRowValidationIssue(key, { ...original, batch })?.field, 'batch', String(batch));
+    const refused = makeStore();
+    assert.equal((await runPut(requestBody({ row: changedRow({ batch }) }), refused)).response.status, 400);
+    assert.equal(refused.writes(), 0);
+  }
+});
+
 test('online orders count at their own prices, beside manual and retailer sales', () => {
   const [first, archived] = financials.calculateProductSales(salesRows, salesPrices, savedSales, orders);
   assert.deepEqual([first.manual, first.retailer, first.online, first.sold, first.left], [1, 2, 3, 6, 4]);
