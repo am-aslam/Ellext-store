@@ -188,6 +188,11 @@ button{color:inherit;font:inherit;border:0;cursor:pointer}
 .currency-table-heading{padding:4px 6px 0;display:flex;align-items:center;justify-content:space-between;gap:14px}
 .currency-table-heading h2{margin:0;font-size:18px;font-weight:600}
 .currency-table-heading p{margin:1px 0 0;color:var(--quiet);font-size:14px}
+.currency-header-actions{display:flex;flex-wrap:wrap;gap:10px}
+.app-button:disabled{opacity:.55;cursor:default}
+.batch-select{min-height:44px;padding:0 12px;border:0;border-radius:15px;background:#fff;color:var(--teal);font:inherit;font-size:14px;font-weight:600}
+.modal-heading p{margin:4px 0 0;color:var(--quiet);font-size:14px}
+.batch-warning-actions{margin-top:18px;justify-content:flex-end}
 .archive-toggle{flex:none;min-height:44px;padding:0 16px;border-radius:15px;background:#fff;color:var(--teal);display:flex;align-items:center;gap:9px;font-size:14px;font-weight:600}
 .archive-toggle span{min-width:22px;height:22px;padding:0 6px;border-radius:11px;background:var(--tint);color:#2c5656;display:grid;place-items:center;font-size:12px}
 .archive-toggle.archive-selected{background:var(--teal);color:#fff}
