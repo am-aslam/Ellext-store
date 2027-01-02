@@ -200,7 +200,9 @@ button{color:inherit;font:inherit;border:0;cursor:pointer}
 .currency-date{color:var(--quiet);white-space:nowrap}
 /* The rows scroll inside the table. 375px is the space the rest of the page uses; in a short window the page scrolls too. */
 .percentage-table-wrap{flex:none;max-height:max(360px,calc(100dvh - 375px));overflow-y:auto}
-.percentage-table th{position:sticky;z-index:2;top:0;background:#fff;box-shadow:inset 0 -1px var(--edge)}
+/* Here the cards above fill most of the screen, so the page scrolls to the table first. 260px leaves room to keep scrolling the page. */
+.exchange-table-wrap{flex:none;max-height:max(360px,calc(100dvh - 260px));overflow-y:auto}
+:is(.percentage-table,.exchange-table) th{position:sticky;z-index:2;top:0;background:#fff;box-shadow:inset 0 -1px var(--edge)}
 .currency-image-button{position:relative;flex:none;display:block;width:50px;height:50px;overflow:hidden;border-radius:14px;background:var(--soft)}
 .currency-image-button img,.upload-preview img{object-fit:cover}
 .currency-description{min-width:150px;max-width:260px}
