@@ -2,6 +2,8 @@ export type UserRole = 'super_admin' | 'gateway_admin' | 'admin';
 
 export const isUserRole = (role: unknown): role is UserRole => role === 'super_admin' || role === 'gateway_admin' || role === 'admin';
 
+export const roleLabels: Record<UserRole, string> = { super_admin: 'Super Admin', gateway_admin: 'Gateway Admin', admin: 'Admin' };
+
 /** Super Admin and Gateway Admin open the same pages. Only the Super Admin can create Gateway Admins. */
 export const hasFullAccess = (role: UserRole) => role === 'super_admin' || role === 'gateway_admin';
 

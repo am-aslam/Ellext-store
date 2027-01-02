@@ -119,11 +119,15 @@ test('the shared menu lists the staff pages and the shop for Admin and adds two 
   const { createElement } = require('react');
   const { StaffShell } = load(path.join(root, 'components/staff-shell.tsx'), { 'next/navigation': { usePathname: () => '/orders/o1', useRouter: () => ({}) } });
   const menu = (isSuperAdmin, part) => {
-    const html = renderToStaticMarkup(createElement(StaffShell, { isSuperAdmin }, 'content'));
+    const html = renderToStaticMarkup(createElement(StaffShell, { user: isSuperAdmin ? users.superAdmin : users.admin }, 'content'));
     const nav = new RegExp(`<${part}.*?</${part}>`, 's').exec(html)[0];
     assert.equal(nav.match(/aria-current="page"[^>]*href="\/orders"|href="\/orders"[^>]*aria-current="page"/g)?.length, 1, 'only Orders is marked');
     assert.equal(nav.match(/aria-current/g).length, 1);
-    assert.match(nav, /Sign out/);
+    assert.doesNotMatch(nav, /Sign out/, 'Sign out is only in the profile');
+    assert.equal(html.match(/Sign out/g).length, 1);
+    assert.equal(html.match(/aria-label="Profile" aria-haspopup="dialog"/g).length, 2, 'one profile button for the rail and one for phones');
+    const card = /<dialog class="app-profile".*?<\/dialog>/s.exec(html)[0];
+    for (const text of [/Sign out/, isSuperAdmin ? /Test Owner/ : /Test Admin/, isSuperAdmin ? /<em>Super Admin</ : /<em>Admin</]) assert.match(card, text);
     const shop = /<a[^>]*href="\/shop"[^>]*>/.exec(nav)[0];
     assert.match(shop, /target="_blank"/, 'the shop opens in a new tab');
     return [...nav.matchAll(/href="([^"]+)"/g)].map(match => match[1]).filter(href => href !== '/shop').sort();

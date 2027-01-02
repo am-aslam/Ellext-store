@@ -81,7 +81,18 @@ button{color:inherit;font:inherit;border:0;cursor:pointer}
 @media(max-width:700px){.app-message-popup{right:16px;left:16px}.app-message-popup span{flex:1}}
 .app-menu-item[aria-current=page]{background:var(--teal);color:#fff}
 .app-menu-item[aria-current=page] svg{color:inherit}
-.app-menu-item:last-child{margin-top:auto}
+.app-profile-initial{flex:none;width:34px;height:34px;border-radius:50%;background:var(--tint);color:var(--teal);display:grid;place-items:center;font-size:15px;font-weight:600}
+.app-profile-button{width:44px;height:44px;margin-left:auto;border-radius:50%;background:none;display:grid;place-items:center}
+.app-profile-button .app-profile-initial{width:40px;height:40px;background:var(--teal);color:#fff}
+.app-profile{position:fixed;inset:auto auto 42px max(162px,calc(50vw - 682px));width:min(320px,calc(100vw - 32px));max-width:none;margin:0;padding:0;border:0;border-radius:22px;background:#fff;color:var(--text);box-shadow:0 14px 40px rgba(24,48,48,.25)}
+.app-profile::backdrop{background:rgba(24,48,48,.25)}
+.app-profile>div{padding:16px;display:grid;gap:12px}
+.app-profile header{display:flex;align-items:flex-start;gap:12px}
+.app-profile header>div{flex:1;min-width:0;display:grid;justify-items:start;overflow-wrap:anywhere}
+.app-profile strong{font-size:16px;font-weight:600}
+.app-profile small{color:var(--quiet);font-size:13px}
+.app-profile em{margin-top:6px;padding:3px 10px;border-radius:999px;background:var(--tint);color:var(--teal);font-size:13px;font-style:normal;font-weight:600}
+.app-profile :is(.app-menu-button,.app-menu-item){background:var(--soft)}
 
 /* Shared staff building blocks */
 .app-main{min-width:0;min-height:0;overflow-y:auto;padding:8px 10px 10px;display:flex;flex-direction:column;gap:18px}
@@ -118,8 +129,11 @@ button{color:inherit;font:inherit;border:0;cursor:pointer}
 .app-rail :is(a,button):focus-visible{outline-color:#fff}
 @media(max-width:1100px){.app-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:700px){.app-page{height:auto;min-height:100vh;min-height:100dvh;padding:0;background:var(--soft)}.app-card{height:auto;padding:0;display:flex;flex-direction:column;gap:0;border-radius:0;box-shadow:none}.app-page:has(.inbox-page){height:100vh;height:100dvh}.app-page:has(.inbox-page) .app-card{height:100%}.app-rail{display:none}.app-topbar{flex:none;padding:14px 16px 8px;display:flex;align-items:center;gap:12px}.app-card:has(.inbox-page[data-chat=open]) .app-topbar{display:none}.app-main{overflow:visible;padding:8px 16px calc(24px + env(safe-area-inset-bottom));gap:14px}.app-loading{min-height:60vh}.app-header{align-items:flex-start;flex-direction:column;gap:12px}.app-header h1{font-size:26px}.app-panel{padding:16px;border-radius:20px}.app-stats{gap:10px}.app-stats article{padding:14px;border-radius:20px}.app-warning{grid-template-columns:1fr}.app-warning a{grid-column:1;grid-row:auto}}
-@media(max-height:700px){.app-rail{padding:10px 0;gap:10px}.app-rail nav{gap:2px}.app-rail-item{height:40px}}
-@media(max-height:620px){.app-rail-logo{display:none}}
+/* A full-access account has 11 links. Short windows tighten the rail, then move Profile to the top so Sign out is always in reach. */
+@media(max-height:860px){.app-rail{padding:10px 0;gap:10px}.app-rail nav{gap:2px}.app-rail-item{height:40px}}
+@media(max-height:720px){.app-rail-logo{display:none}}
+@media(max-height:620px){.app-rail-item{height:36px}.app-rail>button{order:-1;margin-top:0}.app-profile{inset:42px auto auto max(162px,calc(50vw - 682px))}}
+@media(max-width:700px){.app-profile{inset:max(12px,env(safe-area-inset-top)) 16px auto auto}}
 
 /* Dashboard */
 .dashboard-analytics{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(300px,.8fr);gap:14px}
