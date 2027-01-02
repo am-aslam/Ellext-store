@@ -7,6 +7,7 @@ export const dynamic = 'force-dynamic';
 
 export async function GET() {
   const actor = await getCurrentUser();
-  if (!actor || !hasFullAccess(actor.role)) return NextResponse.json({ error: 'Forbidden.' }, { status: 403 });
-  return NextResponse.json({ accounts: await listAccounts() });
+  if (!actor) return NextResponse.json({ error: 'Forbidden.' }, { status: 403 });
+  const accounts = await listAccounts();
+  return NextResponse.json({ accounts: hasFullAccess(actor.role) ? accounts : accounts.filter(account => account.role === 'retailer') });
 }

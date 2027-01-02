@@ -5,11 +5,11 @@ import { MessageCircle, ShoppingBag } from 'lucide-react';
 import { formatInr } from '@/lib/commerce/format';
 import { buildWhatsAppOrderUrl, cleanPhone, type OrderCustomer, type OrderLine } from '@/lib/commerce/whatsapp';
 
-export function WhatsAppOrderButton({ items, businessNumber, label = 'Buy now', plain = false }: { items: OrderLine[]; businessNumber?: string; label?: string; plain?: boolean }) {
+export function WhatsAppOrderButton({ items, businessNumber, label = 'Buy now', plain = false, retailerId }: { items: OrderLine[]; businessNumber?: string; label?: string; plain?: boolean; retailerId?: string }) {
   const [error, setError] = useState('');
   const dialog = useRef<HTMLDialogElement>(null);
   const id = useId();
-  const buildUrl = (customer: OrderCustomer, origin: string) => buildWhatsAppOrderUrl(businessNumber, items, customer, origin);
+  const buildUrl = (customer: OrderCustomer, origin: string) => buildWhatsAppOrderUrl(businessNumber, items, customer, origin, retailerId);
   const blocked = !buildUrl({ name: '', phone: '', address: '' }, '');
 
   const submit = (event: FormEvent<HTMLFormElement>) => {

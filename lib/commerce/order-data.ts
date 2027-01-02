@@ -4,6 +4,7 @@ import { getSupabaseAdmin, type AppUser } from '@/lib/auth';
 import type { OnlineSale } from '@/lib/storage';
 import { callInbox, inboxDatabase, inboxDatabaseError, isUuid } from '@/lib/whatsapp-inbox';
 import { canChangeStatus, couriers, orderStatusLabels, type Courier } from './orders';
+import { getSharedProductForStaff } from './retailer-data';
 import { getShopProductByCode } from './shop-data';
 import type { Order, OrderEvent, OrderItem, OrderStatus } from './staff-types';
 import { readOrderMessage, type OrderCustomer } from './whatsapp';
@@ -63,6 +64,23 @@ export async function readOnlineSales(): Promise<OnlineSale[]> {
   }
 }
 
+/** One product sold through a retailer's link. Both amounts are for one piece. There are no customer details in it: retailers see their own. */
+export type RetailerSale = { number: string; at: string; status: OrderStatus; name: string; code: string; quantity: number; companyInr: number; shareInr: number; retailerId: string; retailerName: string };
+
+/** Newest first. Without an ID it returns every retailer's sales, for staff only. */
+export async function readRetailerSales(retailerId?: string): Promise<RetailerSale[]> {
+  if (!getSupabaseAdmin()) return [];
+  const PAGE = 1000, sales: RetailerSale[] = [];
+  for (let start = 0; ; start += PAGE) {
+    const { data, error } = await table().select('number,status,items,created_at').contains('items', JSON.stringify([{ retailer: retailerId ? { id: retailerId } : {} }])).order('number', { ascending: false }).range(start, start + PAGE - 1);
+    if (error) throw inboxDatabaseError('readRetailerSales', error.code);
+    for (const row of data as Pick<OrderRow, 'number' | 'status' | 'items' | 'created_at'>[]) for (const { name, code, quantity, priceInr, retailer } of row.items) {
+      if (retailer && (!retailerId || retailer.id === retailerId)) sales.push({ number: `ELX-${row.number}`, at: new Date(row.created_at).toISOString(), status: row.status, name, code, quantity, companyInr: priceInr, shareInr: retailer.shareInr, retailerId: retailer.id, retailerName: retailer.name });
+    }
+    if (data.length < PAGE) return sales;
+  }
+}
+
 /** Units left by product code, or null when unknown. For staff only. */
 export async function readUnitsLeft(): Promise<Map<string, number> | null> {
   try { return new Map((await callInbox<{ code: string; units_left: number }[]>('shop_stock')).map(item => [item.code, Math.max(0, item.units_left)])); }
@@ -76,7 +94,16 @@ export async function createOrder(input: NewOrder, user: AppUser): Promise<{ id:
   const request = message?.direction === 'in' ? readOrderMessage(message.body) : null;
   const items: OrderItem[] = [];
   for (const { code, quantity, priceInr } of input.items) {
-    const product = request?.items.some(item => item.code === code) ? await getShopProductByCode(code) : null;
+    const asked = request?.items.some(item => item.code === code);
+    if (asked && request?.retailerId) {
+      const shared = await getSharedProductForStaff(code, request.retailerId);
+      if (!shared) return 'not_found';
+      // Our part is the retailer price; whatever the customer paid above it is the retailer's.
+      const companyInr = Math.min(priceInr, shared.baseInr);
+      items.push({ name: shared.name, code: shared.code, priceInr: companyInr, quantity, retailer: { ...shared.retailer, shareInr: Math.round((priceInr - companyInr) * 100) / 100 } });
+      continue;
+    }
+    const product = asked ? await getShopProductByCode(code) : null;
     if (!product) return 'not_found';
     items.push({ name: product.name, code: product.code, priceInr, quantity });
   }

@@ -27,7 +27,7 @@ export async function getShopProduct(code: string): Promise<ShopProduct | null> 
 
 /** For staff: the product a customer named in an order message, even if it has just left the shop. Its photo needs a staff login. */
 export async function getShopProductByCode(code: string): Promise<ShopProduct | null> {
-  const product = (await shopSource()).find(item => item.code === code.toUpperCase());
+  const product = (await shopSource()).find(item => item.priceInr > 0 && item.code === code.toUpperCase());
   return product ? { ...toPublic(product), photo: product.photoDigest ? productPhotoLink + product.photoDigest : '/ellext-icon.png' } : null;
 }
 

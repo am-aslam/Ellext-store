@@ -1,4 +1,4 @@
-import type { Order, OrderStatus } from './staff-types';
+import type { Order, OrderItem, OrderStatus } from './staff-types';
 
 export const orderSteps = ['new', 'confirmed', 'packed', 'shipped', 'delivered'] as const satisfies readonly OrderStatus[];
 export const orderStatuses: readonly OrderStatus[] = [...orderSteps, 'cancelled'];
@@ -26,7 +26,14 @@ export const canCancel = (status: OrderStatus) => status === 'new' || status ===
 /** One step forward at a time, or cancel before shipping. The server enforces this too. */
 export const canChangeStatus = (from: OrderStatus, to: OrderStatus) => to === 'cancelled' ? canCancel(from) : getNextStatus(from) === to;
 
-export const getOrderTotal = (order: Order) => order.items.reduce((total, item) => total + item.priceInr * item.quantity, 0);
+/** What the customer paid for one piece, with the retailer's share when there is one. */
+export const getPaidPrice = (item: OrderItem) => item.priceInr + (item.retailer?.shareInr ?? 0);
+export const getOrderTotal = (order: Order) => order.items.reduce((total, item) => total + getPaidPrice(item) * item.quantity, 0);
+
+/** Cancelled orders are not sales. */
+export const sumRetailerSales = (sales: { status: OrderStatus; quantity: number; companyInr: number; shareInr: number }[]) => sales.filter(sale => sale.status !== 'cancelled').reduce((total, sale) => ({
+  pieces: total.pieces + sale.quantity, companyInr: total.companyInr + sale.companyInr * sale.quantity, shareInr: total.shareInr + sale.shareInr * sale.quantity,
+}), { pieces: 0, companyInr: 0, shareInr: 0 });
 
 export function filterOrders(orders: Order[], query: string, status: OrderStatus | ''): Order[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);

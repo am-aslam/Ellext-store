@@ -1,11 +1,11 @@
 import { MAX_LINES } from './cart';
 import { formatInr } from './format';
-import { productPath } from './listing';
+import { productPath, retailerLinkPath } from './listing';
 import type { ShopProduct } from './types';
 
 export type OrderCustomer = { name: string; phone: string; address: string };
 export type OrderLine = Pick<ShopProduct, 'name' | 'code' | 'priceInr'> & { quantity: number };
-export type OrderMessage = OrderCustomer & { items: { code: string; quantity: number }[] };
+export type OrderMessage = OrderCustomer & { items: { code: string; quantity: number }[]; /** Whose shared link the customer used. */ retailerId?: string };
 
 const GREETING = 'Hello, I would like to order:';
 const oneLine = (value: string) => value.split(/[\r\n]+/).map(line => line.replace(/\s+/g, ' ').trim()).filter(Boolean).join(', ');
@@ -17,12 +17,12 @@ export function cleanPhone(value: string): string | null {
 }
 
 /** Returns null when the configured number is missing or is not a full international number. */
-export function buildWhatsAppOrderUrl(number: string | undefined, items: OrderLine[], customer: OrderCustomer, origin: string): string | null {
+export function buildWhatsAppOrderUrl(number: string | undefined, items: OrderLine[], customer: OrderCustomer, origin: string, retailerId?: string): string | null {
   const digits = (number ?? '').replace(/[\s()+-]/g, '');
   if (!/^[1-9]\d{9,14}$/.test(digits)) return null;
   const text = [GREETING, '', ...items.flatMap(item => [`Product: ${item.name}`, `Code: ${item.code}`, `Quantity: ${item.quantity}`, `Price: ${formatInr(item.priceInr)}${item.quantity > 1 ? ' each' : ''}`,
     // Links only for a single product: a long message would not open in WhatsApp.
-    ...(items.length === 1 ? [origin + productPath(item.code)] : []), '']),
+    ...(items.length === 1 ? [origin + (retailerId ? retailerLinkPath(item.code, retailerId) : productPath(item.code))] : []), '']),
     `Total: ${formatInr(items.reduce((sum, item) => sum + item.quantity * item.priceInr, 0))}`,
     '', `Name: ${oneLine(customer.name)}`, `Phone: ${oneLine(customer.phone)}`, `Address: ${oneLine(customer.address)}`].join('\n');
   return `https://wa.me/${digits}?text=${encodeURIComponent(text)}`;
@@ -35,5 +35,6 @@ export function readOrderMessage(text: string): OrderMessage | null {
   const items = new Map<string, number>();
   for (const [, code, quantity] of Array.from(text.matchAll(/^Code: *(\S+)[ \t\r]*(?:\nQuantity: *(\d{1,3})\b)?/gm)).slice(0, MAX_LINES)) items.set(code, (items.get(code) ?? 0) + Math.max(1, Number(quantity ?? 1)));
   if (!items.size) return null;
-  return { items: Array.from(items, ([code, quantity]) => ({ code, quantity })), name: read('Name'), phone: read('Phone'), address: read('Address') };
+  const [, retailerId, linkCode] = /\/s\/([0-9a-f-]{36})\/(p[0-9a-f]{8})\s*$/m.exec(text) ?? [];
+  return { ...(items.size === 1 && items.has(linkCode?.toUpperCase()) && { retailerId }), items: Array.from(items, ([code, quantity]) => ({ code, quantity })), name: read('Name'), phone: read('Phone'), address: read('Address') };
 }

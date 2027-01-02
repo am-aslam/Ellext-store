@@ -17,6 +17,7 @@
     "test:whatsapp": "node --test tests/whatsapp-webhook.test.cjs",
     "test:inbox": "node --test tests/whatsapp-inbox.test.cjs",
     "test:inbox-db": "node --test tests/whatsapp-inbox-db.test.cjs",
+    "test:retailer-shop-db": "node --test tests/retailer-shop-db.test.cjs",
     "test:stock-db": "node --test tests/order-stock-db.test.cjs",
     "db:migrate": "node scripts/migrate-database.cjs"
   },

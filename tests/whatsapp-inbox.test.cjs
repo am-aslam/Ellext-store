@@ -206,11 +206,14 @@ test('a Gateway Admin stays a Gateway Admin from creation to sign-in, and a chan
   const names = ['VERCEL', 'NEXT_PUBLIC_SUPABASE_URL', 'NEXT_PUBLIC_SUPABASE_ANON_KEY', 'SUPABASE_SERVICE_ROLE_KEY', 'ELLEXTSTORE_SESSION_SECRET'];
   const saved = Object.fromEntries(names.map(name => [name, process.env[name]]));
   const account = (id, app_metadata) => ({ id, email: `${id}@example.invalid`, app_metadata, user_metadata: { name: id }, created_at: '2026-12-01T00:00:00Z' });
-  const found = { owner: account('owner', { role: 'super_admin' }), plain: account('plain', { role: 'admin' }), removed: account('removed', { gateway: true }) };
+  const found = { owner: account('owner', { role: 'super_admin' }), plain: account('plain', { role: 'admin' }), removed: account('removed', { gateway: true }), shop: account('shop', { role: 'retailer', name: 'Test Retailer', phone: '910000000000' }) };
+  const actor = { id: 'owner', name: 'Owner', role: 'super_admin' };
   const jar = new Map();
+  let lookup = id => found[id] ? { data: { user: found[id] }, error: null } : { data: { user: null }, error: { status: 404 } };
   const auth = load('lib/auth.ts', {
     '@supabase/supabase-js': { createClient: () => ({ auth: {
-      admin: { listUsers: async () => ({ data: { users: Object.values(found) }, error: null }), createUser: async input => { found.gate = account('gate', input.app_metadata); return { data: { user: found.gate }, error: null }; } },
+      admin: { listUsers: async () => ({ data: { users: Object.values(found) }, error: null }), createUser: async input => { const id = input.email.split('@')[0]; found[id] = account(id, input.app_metadata); return { data: { user: found[id] }, error: null }; },
+        getUserById: async id => lookup(id), updateUserById: async (id, { app_metadata }) => { Object.assign(found[id].app_metadata, app_metadata); return { data: {}, error: null }; } },
       signInWithPassword: async ({ email }) => ({ data: { user: found[email.split('@')[0]], session: {} }, error: null }),
     } }) },
     'better-sqlite3': class { constructor() { throw new Error('must not open a local database'); } },
@@ -218,18 +221,43 @@ test('a Gateway Admin stays a Gateway Admin from creation to sign-in, and a chan
   });
   Object.assign(process.env, { VERCEL: '1', NEXT_PUBLIC_SUPABASE_URL: 'https://example.invalid', NEXT_PUBLIC_SUPABASE_ANON_KEY: 'fake', SUPABASE_SERVICE_ROLE_KEY: 'fake', ELLEXTSTORE_SESSION_SECRET: 'fake-secret' });
   try {
-    assert.equal((await auth.createAdmin('gate@example.invalid', 'Gate', 'long-password', 'gateway_admin')).role, 'gateway_admin');
-    assert.deepEqual(found.gate.app_metadata, { role: 'admin', gateway: true }, 'an older app version sees an Admin, never a Super Admin');
-    assert.deepEqual(Object.fromEntries((await auth.listAccounts()).map(({ id, role }) => [id, role])), { owner: 'super_admin', plain: 'admin', gate: 'gateway_admin' });
+    assert.equal((await auth.createAdmin('gate@example.invalid', 'Gate', 'long-password', 'gateway_admin', actor)).role, 'gateway_admin');
+    assert.deepEqual(found.gate.app_metadata, { role: 'admin', gateway: true, created_by: 'Owner', created_by_id: 'owner' }, 'an older app version sees an Admin, never a Super Admin');
+    assert.deepEqual(Object.fromEntries((await auth.listAccounts()).map(({ id, role }) => [id, role])), { owner: 'super_admin', plain: 'admin', gate: 'gateway_admin', shop: 'retailer' });
     for (const [id, role] of [['owner', 'super_admin'], ['plain', 'admin'], ['gate', 'gateway_admin']]) {
       await auth.signIn(`${id}@example.invalid`, 'x');
       assert.equal((await auth.getCurrentUser()).role, role);
+      assert.equal(await auth.getCurrentRetailer(), null, 'staff are not retailers');
     }
     const [version, payload, signature] = jar.get(auth.SESSION_COOKIE).split('.');
     const raised = Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(payload, 'base64url')), role: 'super_admin' })).toString('base64url');
     jar.set(auth.SESSION_COOKIE, [version, raised, signature].join('.'));
     assert.equal(await auth.getCurrentUser(), null);
     await assert.rejects(auth.signIn('removed@example.invalid', 'x'), /does not have dashboard access/);
+
+    await auth.createRetailer('second@example.invalid', 'Second Retailer', '911111111111', 'long-password', actor);
+    assert.deepEqual(found.second.app_metadata, { role: 'retailer', name: 'Second Retailer', phone: '911111111111', created_by: 'Owner', created_by_id: 'owner' });
+    await auth.signIn('shop@example.invalid', 'x');
+    assert.equal(await auth.getCurrentUser(), null, 'a retailer never counts as staff');
+    assert.deepEqual(await auth.getCurrentRetailer(), { id: 'shop', email: 'shop@example.invalid', name: 'Test Retailer', phone: '910000000000', amounts: {} });
+    await auth.setRetailerAmount('shop', 'P0000000A', 100);
+    await auth.setRetailerAmount('shop', 'P0000000B', 50);
+    assert.deepEqual((await auth.getCurrentRetailer()).amounts, { P0000000A: 100, P0000000B: 50 });
+    for (const id of ['owner', 'missing']) await assert.rejects(auth.setRetailerAmount(id, 'P0000000A', 1), /not found/);
+    assert.equal('amounts' in found.owner.app_metadata, false);
+    found.shop.user_metadata.name = 'Changed by the account itself';
+    assert.equal((await auth.getCurrentRetailer()).name, 'Test Retailer');
+    assert.equal(await auth.setRetailerActive('shop', false), true);
+    assert.equal(await auth.getCurrentRetailer(), null, 'switched off at once, with the same cookie');
+    await assert.rejects(auth.signIn('shop@example.invalid', 'x'), /switched off/);
+    assert.equal(await auth.setRetailerActive('shop', true), true);
+    assert.equal((await auth.getCurrentRetailer()).id, 'shop');
+    for (const id of ['owner', 'plain', 'gate', 'missing']) assert.equal(await auth.setRetailerActive(id, false), false, `${id} is not a retailer`);
+    assert.equal('disabled' in found.owner.app_metadata, false);
+    found.shop.app_metadata.role = 'admin';
+    assert.equal(await auth.getCurrentRetailer(), null, 'the saved role decides, not the cookie');
+    lookup = () => ({ data: { user: null }, error: { status: 500 } });
+    await assert.rejects(auth.getCurrentRetailer(), /could not be checked/);
   } finally { for (const [name, value] of Object.entries(saved)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; } }
 });
 

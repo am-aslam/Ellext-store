@@ -37,6 +37,17 @@ test('a page read gives up after 10 seconds, so the page unlocks', async t => {
   assert.deepEqual(asked, [10_000]);
 });
 
+test('Supabase answers are never kept, so switching a retailer off closes their shop at once', async t => {
+  const names = { NEXT_PUBLIC_SUPABASE_URL: 'http://127.0.0.1:1', NEXT_PUBLIC_SUPABASE_ANON_KEY: 'x', SUPABASE_SERVICE_ROLE_KEY: 'x' };
+  const before = Object.fromEntries(Object.keys(names).map(name => [name, process.env[name]]));
+  Object.assign(process.env, names);
+  t.after(() => { for (const name in before) if (before[name] === undefined) delete process.env[name]; else process.env[name] = before[name]; });
+  const asked = [];
+  t.mock.method(globalThis, 'fetch', async (_url, init) => { asked.push(init.cache); return Response.json({ id: 'r', app_metadata: { role: 'retailer', disabled: true } }); });
+  assert.equal((await load('lib/auth.ts').getRetailer('11111111-2222-4333-8444-555555555555')).active, false);
+  assert.deepEqual(asked, ['no-store']);
+});
+
 test('a silent Supabase is asked once per read, and waiting photos do not each repeat the whole list', async t => {
   shortTimeouts(t);
   for (const method of ['info', 'warn', 'error']) t.mock.method(console, method, () => {});
