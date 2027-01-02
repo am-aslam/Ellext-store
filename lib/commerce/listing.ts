@@ -7,6 +7,12 @@ export function productCode(id: string): string | null {
   return start ? `P${start.toUpperCase()}` : null;
 }
 export const productPath = (code: string) => `/shop/${code.toLowerCase()}`;
+/** A retailer's own shop, apart from the EllextStore shop. Prices are looked up on the server, so nobody can change one in the link. */
+export const retailerShopPath = (retailerId: string) => `/s/${retailerId}`;
+export const retailerLinkPath = (code: string, retailerId: string) => `${retailerShopPath(retailerId)}/${code.toLowerCase()}`;
+export const isRetailerId = (value: string) => /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
+/** What a retailer may add to the retailer price: rupees and paise, 0 or more. */
+export const isRetailerAmount = (value: unknown): value is number => typeof value === 'number' && value >= 0 && value <= 1_000_000 && Math.round(value * 100) / 100 === value;
 
 export type ListingFacts = { id: string; active: boolean; priceInr: number | null | undefined; available: boolean; hasPhoto: boolean };
 

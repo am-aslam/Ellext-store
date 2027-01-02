@@ -2,6 +2,7 @@ import 'server-only';
 
 import { callInbox, inboxDatabase, inboxDatabaseError, isUuid } from '@/lib/whatsapp-inbox';
 import { listOrders, readUnitsLeft } from './order-data';
+import { getSharedProductForStaff } from './retailer-data';
 import { getShopProductByCode } from './shop-data';
 import type { Conversation, ConversationSummary, Customer, MessageStatus, OrderRequest } from './staff-types';
 import { readOrderMessage } from './whatsapp';
@@ -21,9 +22,9 @@ const readRequest = ({ direction, type, body }: MessageRow) => direction === 'in
 async function toOrderRequest(row: MessageRow, unitsLeft: Map<string, number> | null): Promise<OrderRequest | undefined> {
   const message = readRequest(row);
   if (!message) return undefined;
-  const { name, phone, address } = message;
-  const found = await Promise.all(message.items.map(async item => ({ ...item, product: await getShopProductByCode(item.code) })));
-  const items = found.flatMap(({ product, code, quantity }) => product ? [{ name: product.name, code, image: product.photo, priceInr: product.priceInr, quantity, left: unitsLeft?.get(product.code) ?? null }] : []);
+  const { name, phone, address, retailerId } = message;
+  const found = await Promise.all(message.items.map(async item => ({ ...item, ...(retailerId ? await getSharedProductForStaff(item.code, retailerId).then(shared => ({ product: shared, retailer: shared && { ...shared.retailer, baseInr: shared.baseInr } })) : { product: await getShopProductByCode(item.code), retailer: null }) })));
+  const items = found.flatMap(({ product, retailer, code, quantity }) => product ? [{ name: product.name, code, image: product.photo, priceInr: product.priceInr, quantity, left: unitsLeft?.get(product.code) ?? null, ...(retailer && { retailer }) }] : []);
   // Shown to staff, so a product missing from the order is never a surprise.
   return items.length ? { name, phone, address, items, missing: found.filter(item => !item.product).map(item => item.code) } : undefined;
 }

@@ -22,7 +22,7 @@ function readSavedCopy(online = readCachedOnlineSales()): DashboardData {
   return { ...calculateDashboardSales(rows, increases, sales, online, getSharedDataDiagnostics().some(blocksTotals)), deletedUnits };
 }
 
-export default function Dashboard({ isSuperAdmin }: { isSuperAdmin: boolean }) {
+export default function Dashboard({ isSuperAdmin, retailerSales }: { isSuperAdmin: boolean; retailerSales: React.ReactNode }) {
   const [data, setData] = useState<DashboardData>(emptyDashboard);
   const [syncWarning, setSyncWarning] = useState('');
   const [loaded, setLoaded] = useState(false);
@@ -90,5 +90,6 @@ export default function Dashboard({ isSuperAdmin }: { isSuperAdmin: boolean }) {
         {salesLogs.length ? <div className="dashboard-log-list">{salesLogs.map(item => <article className="dashboard-log-item" key={item.row.id}><span className="dashboard-log-image" aria-hidden><ShoppingBag size={16} /></span><div className="dashboard-log-copy"><b title={item.row.description}>{item.row.description}</b><small>{formatDate(item.updatedAt)} · {item.sold.toLocaleString('en-IN')} sold</small></div><strong>{item.collected === null ? '—' : formatInr(item.collected)}</strong></article>)}</div> : <div className="dashboard-log-empty"><span className="dashboard-empty-icon"><ChartNoAxesColumnIncreasing size={18} /></span><b>{unknown ? 'Sales log unavailable' : 'No sales log yet'}</b><p>{unknown || 'Saved sales and online orders will show here.'}</p><Link href="/selling-details">Record sales</Link></div>}
       </aside>
     </section>
+    {retailerSales}
   </main>;
 }

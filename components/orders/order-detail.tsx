@@ -8,7 +8,7 @@ import { Avatar } from '@/components/inbox/avatar';
 import { useAlerts } from '@/components/inbox/inbox-alerts';
 import { formatInr } from '@/lib/commerce/format';
 import { formatDateTime } from '@/lib/commerce/messaging';
-import { canCancel, couriers, getNextStatus, getOrderTotal, orderStatusLabels } from '@/lib/commerce/orders';
+import { canCancel, couriers, getNextStatus, getOrderTotal, getPaidPrice, orderStatusLabels } from '@/lib/commerce/orders';
 import type { Order } from '@/lib/commerce/staff-types';
 import { OrderProgress } from './order-progress';
 import { OrderStatusBadge } from './order-status-badge';
@@ -78,8 +78,8 @@ export function OrderDetail({ order }: { order: Order }) {
       </div>
       <section className="orders-items"><h3>Items</h3>
         <ul>{order.items.map(item => <li key={`${item.code}-${item.variant ?? ''}`}>
-          <span><b>{item.name}</b><small>{item.code}{item.variant && ` · ${item.variant}`}</small><small>{item.quantity} × {formatInr(item.priceInr)}</small></span>
-          <strong>{formatInr(item.priceInr * item.quantity)}</strong>
+          <span><b>{item.name}</b><small>{item.code}{item.variant && ` · ${item.variant}`}</small><small>{item.quantity} × {formatInr(getPaidPrice(item))}</small>{item.retailer && <small>Shared by {item.retailer.name}: EllextStore {formatInr(item.priceInr * item.quantity)}, retailer {formatInr(item.retailer.shareInr * item.quantity)}</small>}</span>
+          <strong>{formatInr(getPaidPrice(item) * item.quantity)}</strong>
         </li>)}</ul>
         <p className="orders-total"><span>Total</span><strong>{formatInr(getOrderTotal(order))}</strong></p>
       </section>

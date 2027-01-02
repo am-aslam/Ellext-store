@@ -2,7 +2,7 @@ import 'server-only';
 
 import bcrypt from 'bcryptjs';
 import Database from 'better-sqlite3';
-import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js';
 import { Pool } from 'pg';
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
@@ -11,10 +11,12 @@ import path from 'node:path';
 import { cookies } from 'next/headers';
 import { productPhotoLink, storageKeys, type SharedRowSnapshotKey } from '@/lib/storage';
 import { mutateSharedRowWithStore, photoDigest, reconcileAmbiguousSnapshotWrite, SharedDashboardConflictError, SharedRowMutationError, withPhotoLinks, type SharedRowOperation } from '@/lib/shared-row-mutation';
-import { isUserRole, metadataForRole, roleFromMetadata, type UserRole } from '@/lib/roles';
+import { accountRoleFromMetadata, isUserRole, metadataForRole, type AccountRole, type UserRole } from '@/lib/roles';
 export { SharedDashboardConflictError } from '@/lib/shared-row-mutation';
 
 export type AppUser = { id: string; email: string; name: string; role: UserRole };
+export type Retailer = { id: string; email: string; name: string; phone: string; /** What they add to the retailer price, by product code. */ amounts: Record<string, number> };
+export type Account = { id: string; email: string; name: string; role: AccountRole; createdBy?: string; phone?: string; active?: boolean };
 export type StorageMode = 'supabase' | 'sqlite';
 export const SESSION_COOKIE = 'ellextstore_session';
 const SESSION_MAX_AGE = 60 * 60 * 24 * 7;
@@ -74,6 +76,8 @@ function anonKey() { return process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim() ||
 function adminKey() { return process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() || ''; }
 const supabaseFetch: typeof fetch = (input, init = {}) => fetch(input, {
   ...init,
+  // Next.js would otherwise keep old answers: a switched-off retailer's shop would stay open.
+  cache: 'no-store',
   // A cold Supabase Data API request measured 7.46s; warm reads are ~2.4–2.7s.
   // Keep a bounded margin for cold starts without allowing an unbounded wait.
   signal: init.signal ?? AbortSignal.timeout(8000),
@@ -105,37 +109,44 @@ async function getCompanyDataStorageMode(): Promise<StorageMode> {
   if (process.env.VERCEL) throw new Error('Supabase shared storage is not configured for this deployment.');
   return 'sqlite';
 }
-async function listSupabaseUsers(): Promise<AppUser[]> {
+/** A retailer's name and phone are in app_metadata, which only the server can change; a signed-in account can edit its own user_metadata. */
+const retailerFrom = (user: User): Retailer => ({ id: user.id, email: user.email || '', name: String(user.app_metadata.name ?? ''), phone: String(user.app_metadata.phone ?? ''), amounts: (user.app_metadata.amounts ?? {}) as Record<string, number> });
+const accountDetails = ({ amounts: _amounts, ...details }: Retailer) => details;
+const isActiveRetailer = (user: User) => user.app_metadata?.role === 'retailer' && user.app_metadata.disabled !== true;
+
+async function listSupabaseUsers(): Promise<Account[]> {
   const client = getSupabaseAdmin();
   if (!client) return [];
-  const users: Array<AppUser & { createdAt: string }> = [];
+  const users: Array<Account & { createdAt: string }> = [];
   for (let page = 1; ; page += 1) {
     const { data, error } = await client.auth.admin.listUsers({ page, perPage: 1000 });
     if (error) throw new Error(error.message);
     users.push(...data.users.flatMap((user) => {
-      const role = roleFromMetadata(user.app_metadata);
+      const role = accountRoleFromMetadata(user.app_metadata);
       if (!role) return [];
-      return [{ id: user.id, email: user.email || '', name: user.user_metadata?.name || user.email || 'User', role, createdAt: user.created_at }];
+      const createdBy = typeof user.app_metadata.created_by === 'string' ? user.app_metadata.created_by : undefined;
+      const account = role === 'retailer' ? { ...accountDetails(retailerFrom(user)), active: isActiveRetailer(user) } : { id: user.id, email: user.email || '', name: user.user_metadata?.name || user.email || 'User' };
+      return [{ ...account, role, createdBy, createdAt: user.created_at }];
     }));
-    if (data.users.length < 1000) return users.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)).map(({ id, email, name, role }) => ({ id, email, name, role }));
+    if (data.users.length < 1000) return users.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)).map(({ createdAt: _createdAt, ...account }) => account);
   }
 }
 export async function hasSuperAdmin() {
   if (getSupabaseAdmin()) return (await listSupabaseUsers()).some((user) => user.role === 'super_admin');
   return Boolean(db().prepare("SELECT 1 FROM users WHERE role='super_admin' LIMIT 1").get());
 }
-/** Every dashboard account, newest first. */
-export async function listAccounts(): Promise<AppUser[]> {
+/** Every account, retailers included, newest first. */
+export async function listAccounts(): Promise<Account[]> {
   if (getSupabaseAdmin()) return listSupabaseUsers();
   return db().prepare('SELECT id,email,name,role FROM users ORDER BY created_at DESC').all() as AppUser[];
 }
 
-async function createRemoteUser(email: string, password: string, name: string, role: UserRole): Promise<AppUser | null> {
+async function createRemoteUser<Role extends AccountRole>(email: string, password: string, name: string, role: Role, details: Record<string, string> = {}) {
   const client = getSupabaseAdmin();
   if (!client) return null;
   const { data, error } = await client.auth.admin.createUser({
     email, password, email_confirm: true,
-    app_metadata: metadataForRole(role), user_metadata: { name },
+    app_metadata: { ...metadataForRole(role), ...details }, user_metadata: { name },
   });
   if (error) throw new Error(error.message);
   return { id: data.user.id, email: data.user.email || email, name, role };
@@ -160,8 +171,10 @@ export async function createFirstSuperAdmin(email: string, name: string, passwor
   return insertUser(email, name, 'super_admin', password, null);
 }
 
-export async function createAdmin(email: string, name: string, password: string, role: UserRole) {
-  const remoteUser = await createRemoteUser(email, password, name, role);
+const createdBy = (actor: AppUser) => ({ created_by: actor.name, created_by_id: actor.id });
+
+export async function createAdmin(email: string, name: string, password: string, role: UserRole, actor: AppUser) {
+  const remoteUser = await createRemoteUser(email, password, name, role, createdBy(actor));
   if (remoteUser) return remoteUser;
   if (process.env.VERCEL) throw new Error('Configure Supabase before creating dashboard accounts on Vercel.');
   // shortcut: the local test database has no Gateway Admin role; add it there if you ever need one without Supabase.
@@ -169,16 +182,58 @@ export async function createAdmin(email: string, name: string, password: string,
   return insertUser(email, name, role, password, null);
 }
 
+export async function createRetailer(email: string, name: string, phone: string, password: string, actor: AppUser) {
+  const retailer = await createRemoteUser(email, password, name, 'retailer', { name, phone, ...createdBy(actor) });
+  if (!retailer) throw new Error('Connect Supabase before creating a retailer account.');
+  return retailer;
+}
+
+/** Any retailer, switched on or not. Null when the account is missing or is not a retailer. */
+export async function getRetailer(id: string): Promise<(Retailer & { active: boolean }) | null> {
+  const admin = getSupabaseAdmin()?.auth.admin;
+  if (!admin) return null;
+  const { data, error } = await admin.getUserById(id);
+  if (error && error.status !== 404) throw new Error('The account could not be checked.');
+  return data.user?.app_metadata?.role === 'retailer' ? { ...retailerFrom(data.user), active: isActiveRetailer(data.user) } : null;
+}
+
+// shortcut: amounts are kept on the account, and two saves at the same moment keep only the last. Move them to a table for hundreds of products.
+export async function setRetailerAmount(id: string, code: string, amountInr: number) {
+  const admin = getSupabaseAdmin()?.auth.admin;
+  const retailer = await getRetailer(id);
+  if (!admin || !retailer) throw new Error('The retailer was not found.');
+  const { error } = await admin.updateUserById(id, { app_metadata: { amounts: { ...retailer.amounts, [code]: amountInr } } });
+  if (error) throw new Error(error.message);
+}
+
+/** False when the account is missing or is not a retailer, so this can never switch off a staff account. */
+export async function setRetailerActive(id: string, active: boolean) {
+  const admin = getSupabaseAdmin()?.auth.admin;
+  if (!admin) throw new Error('Supabase is not configured.');
+  const { data, error } = await admin.getUserById(id);
+  if (error && error.status !== 404) throw new Error(error.message);
+  if (data.user?.app_metadata?.role !== 'retailer') return false;
+  const { error: saveError } = await admin.updateUserById(id, { app_metadata: { disabled: !active } });
+  if (saveError) throw new Error(saveError.message);
+  return true;
+}
+
 export function generateTemporaryPassword() { return `${randomBytes(12).toString('base64url')}A9!`; }
 
-export async function signIn(email: string, password: string): Promise<{ user: AppUser; mode: StorageMode }> {
+export async function signIn(email: string, password: string): Promise<{ user: AppUser | Account; mode: StorageMode }> {
   const normalizedEmail = email.trim().toLowerCase();
   const remote = getSupabase();
   if (remote) {
     try {
       const { data, error } = await remote.auth.signInWithPassword({ email: normalizedEmail, password });
       if (!error && data.user && data.session) {
-        const role = roleFromMetadata(data.user.app_metadata);
+        const role = accountRoleFromMetadata(data.user.app_metadata);
+        if (role === 'retailer') {
+          if (!isActiveRetailer(data.user)) throw new Error('This retailer account is switched off. Contact EllextStore.');
+          const retailer = { ...accountDetails(retailerFrom(data.user)), role };
+          setSignedSession(retailer);
+          return { user: retailer, mode: 'supabase' };
+        }
         if (!role) throw new Error('This account does not have dashboard access. Ask the Super Admin to create an Admin account.');
         const user: AppUser = { id: data.user.id, email: data.user.email || normalizedEmail, name: data.user.user_metadata?.name || data.user.email || normalizedEmail, role };
         setSignedSession(user);
@@ -203,26 +258,40 @@ function hashToken(value: string) { return createHash('sha256').update(value).di
 function sessionCookieOptions() { return { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax' as const, path: '/', maxAge: SESSION_MAX_AGE }; }
 function sessionSigningKey() { return process.env.ELLEXTSTORE_SESSION_SECRET || adminKey(); }
 function signedSession(payload: string) { return createHmac('sha256', sessionSigningKey()).update(payload).digest('base64url'); }
-function setSignedSession(user: AppUser) {
+function setSignedSession(user: AppUser | Account) {
   const payload = Buffer.from(JSON.stringify({ ...user, exp: Date.now() + SESSION_MAX_AGE * 1000 })).toString('base64url');
   cookies().set(SESSION_COOKIE, `v1.${payload}.${signedSession(payload)}`, sessionCookieOptions());
 }
+/** The account in a correctly signed cookie that has not expired. */
+function readSignedSession(token: string): Account | null {
+  const [, payload, signature] = token.split('.');
+  if (!payload || !signature || !sessionSigningKey()) return null;
+  const expected = Buffer.from(signedSession(payload));
+  const provided = Buffer.from(signature);
+  if (expected.length !== provided.length || !timingSafeEqual(expected, provided)) return null;
+  try {
+    const session = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as Account & { exp?: number };
+    return session.exp && session.exp > Date.now() ? session : null;
+  } catch { return null; }
+}
+
+/** The signed-in retailer, looked up on every request so switching one off works at once. Staff are never returned. */
+export async function getCurrentRetailer(): Promise<Retailer | null> {
+  const token = cookies().get(SESSION_COOKIE)?.value;
+  const session = token?.startsWith('v1.') ? readSignedSession(token) : null;
+  const found = session?.role === 'retailer' ? await getRetailer(session.id) : null;
+  if (!found?.active) return null;
+  const { active: _active, ...retailer } = found;
+  return retailer;
+}
+
+/** The signed-in staff member. A retailer is never returned, so staff pages and APIs refuse one. */
 export async function getCurrentUser(): Promise<AppUser | null> {
   const token = cookies().get(SESSION_COOKIE)?.value;
   if (!token) return null;
   if (token.startsWith('v1.')) {
-    const [, payload, signature] = token.split('.');
-    if (!payload || !signature || !sessionSigningKey()) return null;
-    const expected = Buffer.from(signedSession(payload));
-    const provided = Buffer.from(signature);
-    if (expected.length !== provided.length || !timingSafeEqual(expected, provided)) return null;
-    try {
-      const session = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as AppUser & { exp?: number };
-      if (session.exp && session.exp > Date.now() && isUserRole(session.role)) {
-        return { id: session.id, email: session.email, name: session.name, role: session.role };
-      }
-    } catch { return null; }
-    return null;
+    const session = readSignedSession(token);
+    return session && isUserRole(session.role) ? { id: session.id, email: session.email, name: session.name, role: session.role } : null;
   }
   const row = db().prepare(`SELECT u.id,u.email,u.name,u.role,s.expires_at FROM sessions s
     JOIN users u ON u.id=s.user_id WHERE s.token_hash=?`).get(hashToken(token)) as SessionRow | undefined;

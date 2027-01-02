@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRef, useState, type FormEvent } from 'react';
 import { OrderStatusBadge } from '@/components/orders/order-status-badge';
 import { formatInr } from '@/lib/commerce/format';
+import { retailerShopPath } from '@/lib/commerce/listing';
 import type { Order, OrderRequest } from '@/lib/commerce/staff-types';
 import { useAlerts } from './inbox-alerts';
 import { useInbox } from './inbox-shell';
@@ -18,6 +19,7 @@ export function OrderRequestCard({ conversationId, messageId, request, order, ca
   const [busy, setBusy] = useState(false);
   const [included, setIncluded] = useState(() => request.items.map(item => item.code));
   const items = request.items.filter(item => included.includes(item.code));
+  const seller = request.items[0]?.retailer;
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -32,7 +34,7 @@ export function OrderRequestCard({ conversationId, messageId, request, order, ca
       if (response.ok) {
         dialog.current?.close();
         // Staff read this and press Send themselves.
-        if (!drafts[conversationId]?.trim()) setDraft(conversationId, `Thank you! Your order number is ${result.number}. Track it here with your phone number: ${window.location.origin}/shop/track`);
+        if (!drafts[conversationId]?.trim()) setDraft(conversationId, `Thank you! Your order number is ${result.number}. Track it here with your phone number: ${window.location.origin}${seller ? retailerShopPath(seller.id) : '/shop'}/track`);
         refresh(); recount();
       } else { setError(result.error); if (response.status === 409) refresh(); }
     } catch { setError('The order could not be saved. Check your connection and try again; it will not be created twice.'); }
@@ -41,7 +43,7 @@ export function OrderRequestCard({ conversationId, messageId, request, order, ca
 
   return <div className="inbox-request">
     <ul className="inbox-request-lines">
-      {request.items.map(item => <li key={item.code}><Image src={item.image} alt="" width={64} height={64} unoptimized /><div><b>{item.name}</b><span>{item.quantity} × {formatInr(item.priceInr)}</span>{!order && (item.left !== null && item.left < item.quantity ? <strong className="order-form-error">Only {item.left} left</strong> : <span>{item.left === null ? 'Stock unknown' : `${item.left} left`}</span>)}</div></li>)}
+      {request.items.map(item => <li key={item.code}><Image src={item.image} alt="" width={64} height={64} unoptimized /><div><b>{item.name}</b><span>{item.quantity} × {formatInr(item.priceInr)}</span>{item.retailer && <span>Shared by {item.retailer.name}: EllextStore {formatInr(item.retailer.baseInr)}, retailer {formatInr(item.priceInr - item.retailer.baseInr)}</span>}{!order && (item.left !== null && item.left < item.quantity ? <strong className="order-form-error">Only {item.left} left</strong> : <span>{item.left === null ? 'Stock unknown' : `${item.left} left`}</span>)}</div></li>)}
       {request.missing.length > 0 && <li>Not in the shop any more: {request.missing.join(', ')}</li>}
     </ul>
     {order ? <Link href={`/orders/${order.id}`} className="orders-secondary">{order.number}<OrderStatusBadge status={order.status} /></Link>
@@ -54,6 +56,7 @@ export function OrderRequestCard({ conversationId, messageId, request, order, ca
             <label>Quantity{item.left !== null && ` (${item.left} left)`}<input name={`quantity-${item.code}`} type="number" required min={1} max={100} step={1} defaultValue={item.quantity} /></label>
             <label>Price each (₹)<input name={`price-${item.code}`} type="number" required min={0.01} max={10_000_000} step={0.01} defaultValue={item.priceInr} /></label>
           </div>
+          {item.retailer && <small>{item.retailer.name} gets everything above {formatInr(item.retailer.baseInr)}.</small>}
           {items.length > 1 && <button type="button" className="orders-secondary" onClick={() => setIncluded(included.filter(code => code !== item.code))}>Leave out</button>}
         </fieldset>)}
         {items.length < request.items.length && <button type="button" className="orders-secondary" onClick={() => setIncluded(request.items.map(item => item.code))}>Put back all products</button>}

@@ -23,10 +23,10 @@ async function asJpegFile(image: string, filename: string): Promise<File> {
   return new File([jpeg], safeJpegName(filename), { type: 'image/jpeg' });
 }
 
-export type ProductDetails = { category?: string; description: string; price: string; available: boolean; link?: string };
+export type ProductDetails = { category?: string; description: string; price: string; available: boolean; link?: string; /** Who signs the message. */ seller?: string };
 
 /** The caption customers receive. It must never hold a purchase cost or other staff data. */
-export function productShareText({ category, description, price, available, link }: ProductDetails): string {
+export function productShareText({ category, description, price, available, link, seller = 'EllextStore' }: ProductDetails): string {
   return [
     `📢 *${available ? 'PRODUCT AVAILABLE!' : 'PRODUCT OUT OF STOCK'}*`, '',
     `✨ *Product Name:* ${category || 'Product'}`, '',
@@ -37,7 +37,7 @@ export function productShareText({ category, description, price, available, link
     '📞 *For Orders:* DM US', '',
     ...(link ? [`🛒 *Buy now:* ${link}`, ''] : []),
     '📸 Product images attached.', '',
-    '*EllextStore*',
+    `*${seller}*`,
   ].join('\n');
 }
 

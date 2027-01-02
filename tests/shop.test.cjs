@@ -31,7 +31,7 @@ function load(relativePath, mocks = {}, seen = new Map()) {
 const PNG = 'data:image/png;base64,AAAA';
 const digest = name => crypto.createHash('sha256').update(name).digest('hex');
 const id = n => `0000000${n}-1111-4111-8111-111111111111`;
-const row = (n, extra) => ({ id: id(n), name: `Fake product ${n}`, category: 'Ring', price: 100 * n, active: true, available: true, photo: digest(`photo ${n}`), costUsd: 7, productCount: 4321, ...extra });
+const row = (n, extra) => ({ id: id(n), name: `Fake product ${n}`, category: 'Ring', price: 100 * n, retailer: null, active: true, available: true, photo: digest(`photo ${n}`), costUsd: 7, productCount: 4321, ...extra });
 const stored = [row(1), row(2, { category: 'Chain', name: 'Pearl\n chain' }), row(3, { active: false }), row(4, { price: null }), row(5, { price: 0 }), row(6, { available: false }), row(7, { photo: null })];
 function shopWith(rows, seen = new Map()) {
   const state = { rows, reads: 0, down: false, photos: [] };
@@ -98,8 +98,8 @@ test('public photos are served only for listed products', async () => {
 
 test('shop code reaches staff data only through the one public product query', () => {
   const walk = directory => fs.readdirSync(directory, { withFileTypes: true }).flatMap(entry => entry.isDirectory() ? walk(path.join(directory, entry.name)) : [path.join(directory, entry.name)]);
-  const queue = [...walk(path.join(root, 'app/shop')), ...walk(path.join(root, 'components/shop'))];
-  const allowed = /^(app\/shop\/|components\/shop\/|components\/brand-logo\.tsx$|lib\/storage\.ts$|lib\/commerce\/(types|shop-data|shop-source|listing|format|whatsapp|cart)\.ts$)/;
+  const queue = [...walk(path.join(root, 'app/shop')), ...walk(path.join(root, 'components/shop')), ...walk(path.join(root, 'app/s'))];
+  const allowed = /^(app\/shop\/|app\/s\/|components\/shop\/|components\/brand-logo\.tsx$|lib\/storage\.ts$|lib\/commerce\/(types|shop-data|shop-source|retailer-data|retailer-shop|shop-look|listing|format|whatsapp|cart)\.ts$)/;
   const seen = new Set();
   while (queue.length) {
     const file = queue.pop();
@@ -110,16 +110,52 @@ test('shop code reaches staff data only through the one public product query', (
     const source = fs.readFileSync(file, 'utf8');
     if (relative === 'lib/storage.ts') continue;
     assert.doesNotMatch(source, /\/api\/(?!shop\/)/, `${relative} must not call staff APIs`);
+    if (relative === 'lib/commerce/retailer-shop.ts') {
+      assert.deepEqual([...source.matchAll(/\.from\('(\w+)'\)/g)].map(match => match[1]), ['retailer_shops'], 'only the table with shop names and logos');
+      continue;
+    }
+    if (relative === 'lib/commerce/retailer-data.ts') {
+      assert.deepEqual(source.match(/import \{([^}]+)\} from '@\/lib\/auth'/)[1].split(',').map(name => name.trim()), ['getRetailer', 'type Retailer']);
+      continue;
+    }
     if (relative === 'lib/commerce/shop-source.ts') {
       assert.deepEqual(source.match(/import \{([^}]+)\} from '@\/lib\/auth'/)[1].split(',').map(name => name.trim()), ['queryShopProducts', 'readSharedProductPhoto']);
       const selected = source.slice(source.lastIndexOf("SELECT item->>'id' AS id"), source.lastIndexOf('FROM item LEFT JOIN'));
-      assert.doesNotMatch(source, /'usd'|unitExpense|retailerAmount/, 'the query must not read costs or retailer prices');
-      assert.deepEqual([...selected.matchAll(/ AS (\w+)[,\s]/g)].map(match => match[1]), ['id', 'name', 'category', 'price', 'active', 'available', 'photo']);
+      assert.doesNotMatch(source, /'usd'|unitExpense|retailerSoldCount/, 'the query must not read costs or sales');
+      assert.deepEqual([...selected.matchAll(/ AS (\w+)[,\s]/g)].map(match => match[1]), ['id', 'name', 'category', 'price', 'retailer', 'active', 'available', 'photo']);
       continue;
     }
     for (const { fileName } of ts.preProcessFile(source).importedFiles) { const local = find(fileName, file); if (local) queue.push(local); }
   }
   assert.ok(seen.size > 15);
+});
+
+const SELLER = '11111111-2222-4333-8444-555555555555';
+const standardLook = { name: 'Test Retailer', about: '', color: '#426d6d', logo: null, cover: null };
+function retailerShop(rows, retailer, look) {
+  const mocks = { '@/lib/auth': { queryShopProducts: async () => rows, readSharedProductPhoto: async () => PNG, getRetailer: async value => value === SELLER ? retailer : null, getSupabaseAdmin: () => ({ from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => look ?? { data: null, error: null } }) }) }) }) } };
+  const seen = new Map();
+  return { ...load('lib/commerce/retailer-data.ts', mocks, seen), shop: load('lib/commerce/shop-data.ts', mocks, seen), photo: load('app/api/shop/photo/[digest]/route.ts', mocks, seen) };
+}
+
+test('a retailer shop shows only products they added an amount to, with only the full price', async () => {
+  const retailer = { id: SELLER, name: 'Test Retailer', active: true, amounts: { P00000001: 100, P00000002: 0.1, P00000003: 5, P00000006: 5 } };
+  const rows = [row(1, { price: null, retailer: 150 }), row(2, { retailer: 0.2 }), row(3, { active: false, retailer: 150 }), row(4), row(6, { available: false, retailer: 150 }), row(7, { retailer: 150 })];
+  const { getRetailerShop, getSharedProductForStaff, listRetailerProducts, shop, photo } = retailerShop(rows, retailer);
+  const product = (n, category, priceInr) => ({ code: `P0000000${n}`, name: `Fake product ${n}`, category, photo: `/api/shop/photo/${digest(`photo ${n}`)}`, priceInr });
+  assert.deepEqual(await getRetailerShop(SELLER), { look: standardLook, products: [product(1, 'Ring', 250), product(2, 'Ring', 0.3)] }, 'no split, email, phone or hidden product');
+  for (const id of ['', 'x', SELLER.replace('1', '2')]) assert.equal(await getRetailerShop(id), null, id);
+  assert.deepEqual((await listRetailerProducts(retailer)).map(item => [item.code, item.baseInr, item.amountInr]), [['P00000001', 150, 100], ['P00000002', 0.2, 0.1], ['P00000007', 150, null]]);
+  const publicList = await shop.listShopProducts(shop.parseShopQuery({}));
+  assert.deepEqual(codes(publicList), ['P00000002', 'P00000004', 'P00000007'], 'a retailer price alone does not put a product in the shop');
+  assert.deepEqual(Object.keys(publicList[0]).sort(), ['category', 'code', 'name', 'photo', 'priceInr'], 'the shop never gets the retailer price');
+  assert.equal(await shop.getShopProductByCode('P00000001'), null, 'no selling price means no shop order');
+  const get = n => photo.GET(new Request('https://example.invalid'), { params: { digest: digest(`photo ${n}`) } });
+  assert.deepEqual([(await get(1)).status, (await get(3)).status], [200, 404]);
+  retailer.active = false;
+  assert.equal(await getRetailerShop(SELLER), null, 'the shop of a switched-off retailer closes');
+  const sold = await getSharedProductForStaff('P00000006', SELLER);
+  assert.deepEqual([sold.priceInr, sold.baseInr, sold.retailer], [155, 150, { id: SELLER, name: 'Test Retailer' }], 'staff can still finish an order');
 });
 
 const { shopLink } = load('lib/commerce/listing.ts');
@@ -137,6 +173,31 @@ test('sharing keeps today’s text and adds the link only when there is one', ()
   assert.equal(productShareText(details), today);
   const { link } = shopLink(facts);
   assert.equal(productShareText({ ...details, link }), today.replace('📸', `🛒 *Buy now:* ${link}\n\n📸`));
+});
+
+test('a retailer shop uses its own name, colour and photos, and still opens when they cannot be read', async t => {
+  t.mock.method(console, 'warn', () => {});
+  const retailer = { id: SELLER, name: 'Test Retailer', active: true, amounts: {} };
+  const row = { name: 'Gold Corner', about: 'Hello', color: '#112233', logo_version: 'a'.repeat(32), cover_version: null };
+  assert.deepEqual((await retailerShop([], retailer, { data: row, error: null }).getRetailerShop(SELLER)).look, { name: 'Gold Corner', about: 'Hello', color: '#112233', logo: `/api/shop/brand/${SELLER}/${'a'.repeat(32)}`, cover: null });
+  assert.deepEqual((await retailerShop([], retailer, { data: null, error: { code: 'PGRST205' } }).getRetailerShop(SELLER)).look, standardLook, 'before the table exists');
+});
+
+test('shop colours must be readable and photos must be real photo files', () => {
+  const { isReadableColor, isShopPhoto, DEFAULT_COLOR } = load('lib/commerce/shop-look.ts');
+  for (const color of [DEFAULT_COLOR, '#000000', '#b00020']) assert.equal(isReadableColor(color), true, color);
+  for (const color of ['#ffffff', '#ffd700', '#777777', 'red', '#112233;background:url(x)', '#FFF', null]) assert.equal(isReadableColor(color), false, String(color));
+  assert.equal(isShopPhoto('logo', PNG), true);
+  for (const photo of ['data:image/svg+xml;base64,AAAA', 'data:text/html;base64,AAAA', 'https://example.invalid/x.png', `${PNG}"><script>`, PNG + 'A'.repeat(400_000), 5]) assert.equal(isShopPhoto('logo', photo), false, String(photo).slice(0, 50));
+});
+
+test('a retailer shares the same message, signed with their own name', () => {
+  assert.equal(productShareText({ ...details, seller: 'Test Retailer' }), productShareText(details).replace('*EllextStore*', '*Test Retailer*'));
+});
+
+test('a retailer shop never links to the EllextStore shop', () => {
+  const files = ['app/s/[retailer]/page.tsx', 'app/s/[retailer]/[code]/page.tsx', 'app/s/[retailer]/track/page.tsx', 'app/s/[retailer]/not-found.tsx', 'components/shop/retailer-shop-frame.tsx'];
+  for (const file of files) assert.doesNotMatch(fs.readFileSync(path.join(root, file), 'utf8'), /["'`]\/shop|productPath|<AddToCart/, file);
 });
 
 test('phones get the photo as a file together with the text', async t => {

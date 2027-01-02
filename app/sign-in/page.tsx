@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { BrandLogo } from '@/components/brand-logo';
 import { ArrowRight, ShieldCheck } from 'lucide-react';
 import { fetchWithDataLoading } from '@/lib/data-fetch';
+import { controlPanels, type AccountRole } from '@/lib/roles';
 
 type AuthStatus = { setupComplete: boolean; mode: 'supabase' | 'sqlite'; supabaseConfigured: boolean };
 export default function SignInPage() {
@@ -23,7 +24,9 @@ export default function SignInPage() {
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'Unable to sign in.');
       const requestedPath = new URL(window.location.href).searchParams.get('next');
-      const safePath = requestedPath?.startsWith('/') && !requestedPath.startsWith('//') ? requestedPath : '/';
+      const role = result.user.role as AccountRole;
+      // Browsers read a backslash as a slash, so /\ would leave this site too. Retailers have only their own panel.
+      const safePath = role !== 'retailer' && requestedPath && /^\/(?![/\\])/.test(requestedPath) ? requestedPath : controlPanels[role];
       window.location.assign(safePath);
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Unable to sign in.'); setBusy(false); }
   }

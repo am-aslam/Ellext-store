@@ -6,8 +6,8 @@ import { useRef, type ReactNode } from 'react';
 import { ArrowLeftRight, ChartNoAxesColumnIncreasing, LayoutDashboard, LogOut, Menu, MessageCircle, Package, Percent, ReceiptText, ShieldCheck, ShoppingBag, Store, TrendingUp, X } from 'lucide-react';
 import { InboxAlertsProvider, MessagePopup, UnreadBadge, useInboxAlerts } from '@/components/inbox/inbox-alerts';
 import { BrandLogo } from '@/components/brand-logo';
-import { fetchWithDataLoading } from '@/lib/data-fetch';
-import { hasFullAccess, roleLabels, type UserRole } from '@/lib/roles';
+import { controlPanels, hasFullAccess, roleLabels, type UserRole } from '@/lib/roles';
+import { signOut } from '@/lib/sign-out';
 
 const staffRoutes = [
   { href: '/', label: 'Dashboard', icon: LayoutDashboard },
@@ -19,17 +19,11 @@ const staffRoutes = [
   { href: '/inbox', label: 'Inbox', icon: MessageCircle },
   { href: '/orders', label: 'Orders', icon: Package },
   { href: '/shop', label: 'Shop', icon: ShoppingBag, newTab: true },
-  { href: '/super-admin', label: 'Super Admin', icon: ShieldCheck, superAdminOnly: true },
   { href: '/company-growth', label: 'Company Growth', icon: TrendingUp, superAdminOnly: true },
 ];
 
 // These two read customer data while loading, so they are not fetched ahead. The others only carry the page itself.
 const readsDatabase = ['/inbox', '/orders'];
-
-async function signOut() {
-  await fetchWithDataLoading('/api/auth/sign-out', { method: 'POST' });
-  window.location.assign('/sign-in');
-}
 
 /** Page frame, icon rail and phone menu for every staff page. Hiding a link is not access control: each page checks the role on the server. */
 export function StaffShell({ user, children }: { user: { name: string; email: string; role: UserRole }; children: ReactNode }) {
@@ -38,7 +32,7 @@ export function StaffShell({ user, children }: { user: { name: string; email: st
   const profile = useRef<HTMLDialogElement>(null);
   const { alerts, unread, newOrders, popup, closePopup } = useInboxAlerts();
   const closeMenu = () => menu.current?.close();
-  const routes = staffRoutes.filter(route => hasFullAccess(user.role) || !route.superAdminOnly);
+  const routes = [...staffRoutes.filter(route => hasFullAccess(user.role) || !route.superAdminOnly), { href: controlPanels[user.role], label: roleLabels[user.role], icon: ShieldCheck, newTab: false }];
   const current = (href: string) => pathname === href || (href !== '/' && pathname.startsWith(`${href}/`)) ? 'page' as const : undefined;
 
   const initial = user.name.trim().slice(0, 1).toUpperCase();

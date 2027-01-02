@@ -24,7 +24,9 @@ export type Message = {
 export type OrderStatus = 'new' | 'confirmed' | 'packed' | 'shipped' | 'delivered' | 'cancelled';
 /** Name, code and price are copied when the order is placed, so later product edits never change it. */
 // `variant` is only on orders from before the shop used real products.
-export type OrderItem = { name: string; code: string; variant?: string; priceInr: number; quantity: number };
+export type OrderItem = { name: string; code: string; variant?: string; priceInr: number; quantity: number;
+  /** Sold through a retailer's link. priceInr is then only the EllextStore share, so no total ever counts the retailer's money as ours. */
+  retailer?: { id: string; name: string; shareInr: number } };
 export type OrderEvent = { status: OrderStatus; at: string };
 export type Order = {
   id: string; number: string; placedAt: string; status: OrderStatus; history: OrderEvent[]; items: OrderItem[];
@@ -36,7 +38,7 @@ export type Order = {
   staffName: string;
 };
 /** What a customer asked for in an order message from the shop, with the shop's own product details. */
-export type OrderRequest = OrderCustomer & { items: { name: string; code: string; image: string; priceInr: number; quantity: number; /** Units left, or null when unknown. */ left: number | null }[]; missing: string[] };
+export type OrderRequest = OrderCustomer & { items: { name: string; code: string; image: string; priceInr: number; quantity: number; /** Units left, or null when unknown. */ left: number | null; /** Set for a retailer's link: the part of priceInr that is ours. */ retailer?: { id: string; name: string; baseInr: number } }[]; missing: string[] };
 
 export type ConversationSummary = {
   id: string;

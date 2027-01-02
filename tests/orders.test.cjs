@@ -23,6 +23,7 @@ function load(relativePath, mocks = {}) {
 
 const PHONE = '919800000001';
 const user = { id: 'staff-1', name: 'Staff', email: 'staff@example.invalid', role: 'admin' };
+const SELLER = '11111111-2222-4333-8444-555555555555';
 let rows, down, currentUser, logs, beforeUpdate, unitsLeft;
 
 /** A small in-memory stand-in for the Supabase client. The real table rules are tested in whatsapp-inbox-db.test.cjs and order-stock-db.test.cjs. */
@@ -52,6 +53,8 @@ function from(name) {
     update: next => { action = 'update'; values = next; return chain; },
     eq: (key, value) => { filters.push(row => row[key] === value); return chain; },
     neq: (key, value) => { filters.push(row => row[key] !== value); return chain; },
+    contains: (key, value) => { const [wanted] = JSON.parse(value); filters.push(row => row[key].some(item => item.retailer && (!wanted.retailer.id || item.retailer.id === wanted.retailer.id))); return chain; },
+    range: () => chain,
     is: (key, value) => { filters.push(row => row[key] === value); return chain; },
     order: () => { newestFirst = true; return chain; }, limit: () => chain,
     single: () => { single = true; return chain; }, maybeSingle: () => { single = true; return chain; },
@@ -59,7 +62,7 @@ function from(name) {
   };
   return chain;
 }
-const mocks = { 'next/server': { NextResponse: Response }, '@/lib/auth': { getSupabaseAdmin: () => ({ from }), getCurrentUser: async () => currentUser }, './shop-data': { getShopProductByCode: async code => ({ P0000000A: { code, name: 'Solitaire Ring', priceInr: 1299 }, P0000000B: { code, name: 'Bangle', priceInr: 500 } })[code] ?? null } };
+const mocks = { 'next/server': { NextResponse: Response }, '@/lib/auth': { getSupabaseAdmin: () => ({ from }), getCurrentUser: async () => currentUser }, './retailer-data': { getSharedProductForStaff: async (code, id) => code === 'P0000000A' && id === SELLER ? { code, name: 'Solitaire Ring', priceInr: 250, baseInr: 150, retailer: { id, name: 'Test Retailer' } } : null }, './shop-data': { getShopProductByCode: async code => ({ P0000000A: { code, name: 'Solitaire Ring', priceInr: 1299 }, P0000000B: { code, name: 'Bangle', priceInr: 500 } })[code] ?? null } };
 const create = load('app/api/orders/route.ts', mocks);
 const change = load('app/api/orders/[id]/route.ts', mocks);
 const track = load('app/api/shop/track/route.ts', mocks);
@@ -101,6 +104,40 @@ test('staff create one order from a customer message, with the product taken fro
   assert.deepEqual([row.customer_phone, row.staff_name, row.conversation_id, row.history[0].status], [PHONE, 'Staff', rows.wa_messages[0].conversation_id, 'new']);
   await patch(first.id, { status: 'cancelled' });
   assert.equal((await send(form(messageId)))[1].number, 'ELX-1002', 'a cancelled order can be created again');
+});
+
+const sharedText = (id, customer = {}) => new URL(buildWhatsAppOrderUrl('919800000000', [{ name: 'Product', code: 'P0000000A', priceInr: 250, quantity: 2 }], { name: 'Fake', phone: PHONE, address: 'Fake street', ...customer }, 'https://example.invalid', id)).searchParams.get('text');
+const { readOrderMessage } = load('lib/commerce/whatsapp.ts');
+const { getOrderTotal, sumRetailerSales } = load('lib/commerce/orders.ts');
+
+test('an order from a shared link keeps our share and the retailer share apart', async () => {
+  const order = async (priceInr, body = sharedText(SELLER)) => send(form(message({ body }), { items: [line({ priceInr })] }));
+  assert.equal((await order(250))[0], 200);
+  assert.deepEqual(rows.shop_orders[0].items, [{ name: 'Solitaire Ring', code: 'P0000000A', priceInr: 150, quantity: 2, retailer: { id: SELLER, name: 'Test Retailer', shareInr: 100 } }], 'priceInr, which every staff total uses, is only our share');
+  await order(120);
+  assert.deepEqual([rows.shop_orders[1].items[0].priceInr, rows.shop_orders[1].items[0].retailer.shareInr], [120, 0], 'a discount below our price is never charged to the retailer');
+  await order(1299, orderText());
+  assert.equal('retailer' in rows.shop_orders[2].items[0], false);
+  assert.equal((await order(250, sharedText(randomUUID())))[0], 404, 'an unknown retailer is not silently dropped');
+
+  const [, second] = await data.listOrders();
+  assert.equal(getOrderTotal((await data.listOrders())[2]), 500, 'the customer paid the full price');
+  assert.equal(getOrderTotal(second), 240);
+  rows.shop_orders[1].status = 'cancelled';
+  rows.shop_orders.push({ ...structuredClone(rows.shop_orders[0]), number: 2000 });
+  rows.shop_orders[3].items[0].retailer.id = 'someone-else';
+  const own = await data.readRetailerSales(SELLER);
+  assert.deepEqual(own.map(sale => sale.number), ['ELX-1002', 'ELX-1001'], 'never another retailer’s sales');
+  assert.doesNotMatch(JSON.stringify(own), new RegExp(`${PHONE}|Fake`), 'no customer details');
+  assert.deepEqual(sumRetailerSales(own), { pieces: 2, companyInr: 300, shareInr: 200 }, 'cancelled orders do not count');
+  assert.equal((await data.readRetailerSales()).length, 3);
+});
+
+test('the retailer is read only from the link of the product itself', () => {
+  assert.equal(readOrderMessage(sharedText(SELLER)).retailerId, SELLER);
+  assert.equal('retailerId' in readOrderMessage(orderText()), false);
+  assert.equal(readOrderMessage(sharedText(SELLER).replace('/p0000000a', '/p0000000b')).retailerId, undefined, 'another product’s link');
+  assert.equal(readOrderMessage(orderText('P0000000A', 'P0000000B') + `\nhttps://example.invalid/s/${SELLER}/p0000000a`).retailerId, undefined, 'a cart has no retailer');
 });
 
 test('an order needs a real order message, a payment and complete details', async () => {
