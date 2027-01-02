@@ -36,7 +36,7 @@ const users = { signedOut: null, admin: { id: 'a', email: 'a@example.invalid', n
 const staffPages = ['/', '/currency-exchange', '/product-percentage', '/selling-details', '/ellext-retailers', '/expense-ledger', '/inbox', '/inbox/[id]', '/orders', '/orders/[id]'];
 const fullAccessPages = ['/company-growth'];
 const panels = { superAdmin: '/super-admin', gatewayAdmin: '/gateway-admin', admin: '/admin' };
-const retailerPages = ['/retailers', '/retailers/products', '/retailers/shop'];
+const retailerPages = ['/retailers', '/retailers/products', '/retailers/shop', '/retailers/password'];
 const publicPages = ['/shop', '/shop/[slug]', '/shop/cart', '/shop/track', '/s/[retailer]', '/s/[retailer]/[code]', '/s/[retailer]/track', '/sign-in', '/sign-up'];
 
 const pages = new Map(fs.readdirSync(path.join(root, 'app'), { recursive: true }).map(file => file.split(path.sep).join('/')).filter(file => /(^|\/)page\.tsx$/.test(file))
@@ -88,7 +88,7 @@ test('each account opens only its own control panel and is sent there from the o
 test('only the retailer panel asks for a retailer; every other protected file asks for staff', () => {
   const files = fs.readdirSync(path.join(root, 'app'), { recursive: true }).map(file => file.split(path.sep).join('/')).filter(file => /\.tsx?$/.test(file));
   const asking = files.filter(file => fs.readFileSync(path.join(root, 'app', file), 'utf8').includes('getCurrentRetailer'));
-  assert.deepEqual(asking.sort(), ['api/retailers/amount/route.ts', 'api/retailers/shop/route.ts', 'api/retailers/sold/route.ts', 'retailers/access.ts']);
+  assert.deepEqual(asking.sort(), ['api/retailers/amount/route.ts', 'api/retailers/password/route.ts', 'api/retailers/shop/route.ts', 'api/retailers/sold/route.ts', 'retailers/access.ts']);
 });
 
 test('only a signed-in retailer saves an amount, on their own account and for a product they can share', async () => {
@@ -102,6 +102,20 @@ test('only a signed-in retailer saves an amount, on their own account and for a 
   assert.deepEqual(await call(null, good), [401, []]);
   assert.deepEqual(await call({ id: 'r' }, { ...good, code: 'P0000000B' }), [404, []]);
   for (const amountInr of [undefined, '100', -1, 0.001, 1_000_001, null]) assert.deepEqual(await call({ id: 'r' }, { ...good, amountInr }), [400, []], String(amountInr));
+});
+
+test('a retailer changes only their own password, and only to a usable one', async () => {
+  const call = async (retailer, body, refused = null) => {
+    const saved = [];
+    const route = load(path.join(root, 'app/api/retailers/password/route.ts'), { '@/lib/auth': { getCurrentRetailer: async () => retailer, changeRetailerPassword: async ({ id }, ...rest) => { saved.push([id, ...rest]); return refused; } } });
+    return [(await route.POST(new Request('http://test.invalid/', { method: 'POST', body: JSON.stringify(body) }))).status, saved];
+  };
+  const good = { current: 'old-password', next: 'new-password', id: 'someone-else' };
+  const saved = [['r', 'old-password', 'new-password']];
+  assert.deepEqual(await call({ id: 'r' }, good), [200, saved]);
+  assert.deepEqual(await call({ id: 'r' }, good, 'Your current password is not correct.'), [400, saved]);
+  assert.deepEqual(await call(null, good), [401, []]);
+  for (const body of [null, { ...good, current: '' }, { ...good, current: 1 }, { ...good, next: 'short' }, { ...good, next: undefined }, { ...good, next: ['new-password'] }, { ...good, next: 'old-password' }, { ...good, next: 'é'.repeat(37) }]) assert.deepEqual(await call({ id: 'r' }, body), [400, []], JSON.stringify(body));
 });
 
 test('a retailer changes only their own shop, and only with safe details', async () => {

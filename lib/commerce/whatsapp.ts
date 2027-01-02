@@ -18,7 +18,7 @@ export function cleanPhone(value: string): string | null {
 
 /** Opens the retailer's own WhatsApp chat with their sign-in details. Staff press Send themselves. */
 export function buildRetailerLoginUrl({ name, phone, email, password }: { name: string; phone: string; email: string; password: string }): string {
-  const text = [`Hello ${name}, your EllextStore retailer account is ready.`, '', `Sign in: ${liveSite}/sign-in`, `Email: ${email}`, `Temporary password: ${password}`, '', 'Please do not share this password with anyone.'].join('\n');
+  const text = [`Hello ${name}, your EllextStore retailer account is ready.`, '', `Sign in: ${liveSite}/sign-in`, `Email: ${email}`, `Temporary password: ${password}`, '', 'After signing in, open Password and choose your own. Please do not share it with anyone.'].join('\n');
   // WhatsApp needs the country code. A 10-digit number is an Indian one.
   return `https://wa.me/${phone.length === 10 ? `91${phone}` : phone}?text=${encodeURIComponent(text)}`;
 }

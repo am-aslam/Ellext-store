@@ -209,12 +209,13 @@ test('a Gateway Admin stays a Gateway Admin from creation to sign-in, and a chan
   const found = { owner: account('owner', { role: 'super_admin' }), plain: account('plain', { role: 'admin' }), removed: account('removed', { gateway: true }), shop: account('shop', { role: 'retailer', name: 'Test Retailer', phone: '910000000000' }) };
   const actor = { id: 'owner', name: 'Owner', role: 'super_admin' };
   const jar = new Map();
+  const passwords = {};
   let lookup = id => found[id] ? { data: { user: found[id] }, error: null } : { data: { user: null }, error: { status: 404 } };
   const auth = load('lib/auth.ts', {
     '@supabase/supabase-js': { createClient: () => ({ auth: {
       admin: { listUsers: async () => ({ data: { users: Object.values(found) }, error: null }), createUser: async input => { const id = input.email.split('@')[0]; found[id] = account(id, input.app_metadata); return { data: { user: found[id] }, error: null }; },
-        getUserById: async id => lookup(id), updateUserById: async (id, { app_metadata }) => { Object.assign(found[id].app_metadata, app_metadata); return { data: {}, error: null }; } },
-      signInWithPassword: async ({ email }) => ({ data: { user: found[email.split('@')[0]], session: {} }, error: null }),
+        getUserById: async id => lookup(id), updateUserById: async (id, { app_metadata, password }) => { if (password) passwords[id] = password; Object.assign(found[id].app_metadata, app_metadata); return { data: {}, error: null }; } },
+      signInWithPassword: async ({ email, password }) => { const id = email.split('@')[0]; return password === (passwords[id] ?? 'x') ? { data: { user: found[id], session: {} }, error: null } : { data: { user: null, session: null }, error: { status: 400, code: 'invalid_credentials', message: 'Invalid login credentials' } }; },
     } }) },
     'better-sqlite3': class { constructor() { throw new Error('must not open a local database'); } },
     'next/headers': { cookies: () => ({ get: name => jar.has(name) ? { value: jar.get(name) } : undefined, set: (name, value) => jar.set(name, value) }) },
@@ -255,6 +256,17 @@ test('a Gateway Admin stays a Gateway Admin from creation to sign-in, and a chan
     assert.equal((await auth.getCurrentRetailer()).id, 'shop');
     for (const id of ['owner', 'plain', 'gate', 'missing']) assert.equal(await auth.setRetailerActive(id, false), false, `${id} is not a retailer`);
     assert.equal('disabled' in found.owner.app_metadata, false);
+    const otherDevice = jar.get(auth.SESSION_COOKIE);
+    const me = await auth.getCurrentRetailer();
+    assert.match(await auth.changeRetailerPassword(me, 'wrong', 'new-password'), /not correct/);
+    assert.deepEqual([passwords.shop, jar.get(auth.SESSION_COOKIE)], [undefined, otherDevice], 'a wrong current password changes nothing');
+    assert.equal(await auth.changeRetailerPassword(me, 'x', 'new-password'), null);
+    assert.deepEqual(await auth.getCurrentRetailer(), me, 'this device stays signed in, and nothing else on the account changed');
+    jar.set(auth.SESSION_COOKIE, otherDevice);
+    assert.equal(await auth.getCurrentRetailer(), null, 'every other device is signed out');
+    await assert.rejects(auth.signIn('shop@example.invalid', 'x'), /Invalid login/);
+    await auth.signIn('shop@example.invalid', 'new-password');
+    assert.deepEqual(await auth.getCurrentRetailer(), me);
     found.shop.app_metadata.role = 'admin';
     assert.equal(await auth.getCurrentRetailer(), null, 'the saved role decides, not the cookie');
     lookup = () => ({ data: { user: null }, error: { status: 500 } });

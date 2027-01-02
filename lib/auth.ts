@@ -112,6 +112,8 @@ async function getCompanyDataStorageMode(): Promise<StorageMode> {
 /** A retailer's name and phone are in app_metadata, which only the server can change; a signed-in account can edit its own user_metadata. */
 const retailerFrom = (user: User): Retailer => ({ id: user.id, email: user.email || '', name: String(user.app_metadata.name ?? ''), phone: String(user.app_metadata.phone ?? ''), amounts: (user.app_metadata.amounts ?? {}) as Record<string, number> });
 const accountDetails = ({ amounts: _amounts, ...details }: Retailer) => details;
+/** Changes with every password change. A cookie with an older one is refused, which signs out every other device. */
+const passwordStamp = (user: User) => user.app_metadata.password_changed_at as number | undefined;
 const isActiveRetailer = (user: User) => user.app_metadata?.role === 'retailer' && user.app_metadata.disabled !== true;
 
 async function listSupabaseUsers(): Promise<Account[]> {
@@ -189,12 +191,12 @@ export async function createRetailer(email: string, name: string, phone: string,
 }
 
 /** Any retailer, switched on or not. Null when the account is missing or is not a retailer. */
-export async function getRetailer(id: string): Promise<(Retailer & { active: boolean }) | null> {
+export async function getRetailer(id: string): Promise<(Retailer & { active: boolean; passwordStamp?: number }) | null> {
   const admin = getSupabaseAdmin()?.auth.admin;
   if (!admin) return null;
   const { data, error } = await admin.getUserById(id);
   if (error && error.status !== 404) throw new Error('The account could not be checked.');
-  return data.user?.app_metadata?.role === 'retailer' ? { ...retailerFrom(data.user), active: isActiveRetailer(data.user) } : null;
+  return data.user?.app_metadata?.role === 'retailer' ? { ...retailerFrom(data.user), active: isActiveRetailer(data.user), passwordStamp: passwordStamp(data.user) } : null;
 }
 
 // shortcut: amounts are kept on the account, and two saves at the same moment keep only the last. Move them to a table for hundreds of products.
@@ -218,6 +220,23 @@ export async function setRetailerActive(id: string, active: boolean) {
   return true;
 }
 
+/** Returns why it was refused, or null once changed. This device stays signed in and every other one is signed out. */
+export async function changeRetailerPassword(retailer: Retailer, current: string, next: string): Promise<string | null> {
+  const admin = getSupabaseAdmin()?.auth.admin;
+  const remote = getSupabase();
+  if (!admin || !remote) throw new Error('Supabase is not configured.');
+  const { data, error } = await remote.auth.signInWithPassword({ email: retailer.email, password: current });
+  if (error?.code === 'invalid_credentials') return 'Your current password is not correct.';
+  if (error?.status === 429) return 'Too many tries. Wait a few minutes and try again.';
+  if (error || data.user?.id !== retailer.id) throw new Error(error?.message || 'The account could not be checked.');
+  const stamp = Date.now();
+  const { error: saveError } = await admin.updateUserById(retailer.id, { password: next, app_metadata: { password_changed_at: stamp } });
+  if (saveError?.code === 'weak_password') return 'This password is too easy to guess. Choose a different one.';
+  if (saveError) throw new Error(saveError.message);
+  setSignedSession({ ...accountDetails(retailer), role: 'retailer' }, stamp);
+  return null;
+}
+
 export function generateTemporaryPassword() { return `${randomBytes(12).toString('base64url')}A9!`; }
 
 export async function signIn(email: string, password: string): Promise<{ user: AppUser | Account; mode: StorageMode }> {
@@ -231,7 +250,7 @@ export async function signIn(email: string, password: string): Promise<{ user: A
         if (role === 'retailer') {
           if (!isActiveRetailer(data.user)) throw new Error('This retailer account is switched off. Contact EllextStore.');
           const retailer = { ...accountDetails(retailerFrom(data.user)), role };
-          setSignedSession(retailer);
+          setSignedSession(retailer, passwordStamp(data.user));
           return { user: retailer, mode: 'supabase' };
         }
         if (!role) throw new Error('This account does not have dashboard access. Ask the Super Admin to create an Admin account.');
@@ -258,19 +277,19 @@ function hashToken(value: string) { return createHash('sha256').update(value).di
 function sessionCookieOptions() { return { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax' as const, path: '/', maxAge: SESSION_MAX_AGE }; }
 function sessionSigningKey() { return process.env.ELLEXTSTORE_SESSION_SECRET || adminKey(); }
 function signedSession(payload: string) { return createHmac('sha256', sessionSigningKey()).update(payload).digest('base64url'); }
-function setSignedSession(user: AppUser | Account) {
-  const payload = Buffer.from(JSON.stringify({ ...user, exp: Date.now() + SESSION_MAX_AGE * 1000 })).toString('base64url');
+function setSignedSession(user: AppUser | Account, stamp?: number) {
+  const payload = Buffer.from(JSON.stringify({ ...user, passwordStamp: stamp, exp: Date.now() + SESSION_MAX_AGE * 1000 })).toString('base64url');
   cookies().set(SESSION_COOKIE, `v1.${payload}.${signedSession(payload)}`, sessionCookieOptions());
 }
 /** The account in a correctly signed cookie that has not expired. */
-function readSignedSession(token: string): Account | null {
+function readSignedSession(token: string): (Account & { passwordStamp?: number }) | null {
   const [, payload, signature] = token.split('.');
   if (!payload || !signature || !sessionSigningKey()) return null;
   const expected = Buffer.from(signedSession(payload));
   const provided = Buffer.from(signature);
   if (expected.length !== provided.length || !timingSafeEqual(expected, provided)) return null;
   try {
-    const session = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as Account & { exp?: number };
+    const session = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as Account & { exp?: number; passwordStamp?: number };
     return session.exp && session.exp > Date.now() ? session : null;
   } catch { return null; }
 }
@@ -280,8 +299,8 @@ export async function getCurrentRetailer(): Promise<Retailer | null> {
   const token = cookies().get(SESSION_COOKIE)?.value;
   const session = token?.startsWith('v1.') ? readSignedSession(token) : null;
   const found = session?.role === 'retailer' ? await getRetailer(session.id) : null;
-  if (!found?.active) return null;
-  const { active: _active, ...retailer } = found;
+  if (!found?.active || found.passwordStamp !== session?.passwordStamp) return null;
+  const { active: _active, passwordStamp: _stamp, ...retailer } = found;
   return retailer;
 }
 

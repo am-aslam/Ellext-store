@@ -211,7 +211,8 @@ button{color:inherit;font:inherit;border:0;cursor:pointer}
 .retailer-table :is(th,td):first-child{text-align:left}
 .retailer-table thead th{border-top:0;color:var(--quiet);font-weight:500}
 .retailer-table tbody tr:last-child{font-weight:600}
-@media(max-width:700px){.retailer-top{flex-wrap:wrap}.retailer-nav{order:3;width:100%}}
+@media(max-width:700px){.retailer-top{flex-wrap:wrap}.retailer-nav{order:3;width:100%;justify-content:space-between}.retailer-nav{gap:0}.retailer-nav a{padding:0 6px}}
+.password-form{max-width:460px}
 
 /* Dashboard */
 .dashboard-analytics{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(300px,.8fr);gap:14px}

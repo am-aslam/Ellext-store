@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 
-const links = [['/retailers', 'Dashboard'], ['/retailers/products', 'Products'], ['/retailers/shop', 'My shop']] as const;
+const links = [['/retailers', 'Dashboard'], ['/retailers/products', 'Products'], ['/retailers/shop', 'My shop'], ['/retailers/password', 'Password']] as const;
 
 export function RetailerNav() {
   const pathname = usePathname();
